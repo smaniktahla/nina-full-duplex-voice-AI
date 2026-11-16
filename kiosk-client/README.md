@@ -38,3 +38,10 @@ display-only request Nina checks the kiosk's Browser Mod path sensor before
 confirming the dashboard opened. Update both Nina and Dashboard Manager to
 enable the acknowledgment. Configure topics like `weather, forecast` and
 `kuma, server uptime` in Dashboard Manager.
+
+## Waking the screen
+
+If the machine runs the `kiosk-camera-wake` screen controller (see `kiosk-host/`), the client pings its loopback
+`/wake` endpoint so a blanked screen lights up and stays lit while Nina is in use: on "Hey Nina", on each
+conversation turn (at most every 3 s) and every 20 s while a timer alarm rings. Set `screen_wake_url`
+(default `http://127.0.0.1:8777/wake`); an empty string turns it off. A missing controller is ignored.
