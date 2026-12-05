@@ -21,6 +21,12 @@ def test_confirm_display_only_requests():
     assert tools.dashboard_reply("Show me uptime and turn off the lights", result) == ""
 
 
+def test_bare_server_outages_is_a_dashboard_request():
+    result = {"topic": "outages", "name": "Uptime Kuma", "visible": True}
+    assert tools.dashboard_reply("Server outages.", result) == "The Uptime Kuma dashboard is on this screen."
+    assert tools.dashboard_reply("What causes server outages?", result) == ""
+
+
 def test_keep_forecast_and_scope_acknowledgment_to_verified_path():
     result = {"topic": "weather", "name": "Weather", "visible": False}
     assert tools.dashboard_reply("What's the weather today?", result) == ""

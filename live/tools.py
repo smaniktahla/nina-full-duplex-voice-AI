@@ -121,7 +121,8 @@ def dashboard_reply(text, result):
     if re.search(r"\b(?:and then|then|and (?:turn|switch|set|open|close|lock|unlock|tell))\b", words):
         return ""
     topic = result["topic"]
-    if words not in (topic, topic + "s") and not re.match(
+    topic_phrase = re.sub(r"^(?:server|service|system) ", "", words)
+    if topic_phrase not in (topic, topic + "s") and words not in (topic, topic + "s") and not re.match(
         r"^(?:(?:can|could|would) you |please )?(?:show me|show|open|display|pull up|how about|what about)\b", words
     ):
         return ""
