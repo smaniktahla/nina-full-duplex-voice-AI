@@ -414,3 +414,29 @@ def test_first_direct_turn_does_not_require_a_model_prompt():
     policy = PromptPolicy("append_state", "~", 600)
     policy.record_direct(600, "How long to drive to the birthday party?")
     assert policy.turns == [('[0.6s] "How long to drive to the birthday party?"', "~")]
+
+
+def test_hosted_venue_search_requests_native_json_snippets(monkeypatch):
+    monkeypatch.setattr(tools, "SEARX", "http://search.example")
+
+    class Response:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        def raise_for_status(self):
+            pass
+
+        async def json(self):
+            return {"results": [{"title": "Example Library", "content": "Monday: 9 AM to 5 PM"}]}
+
+    class Http:
+        def get(self, url, *, params, timeout):
+            assert url == "http://search.example/search"
+            assert params == {"q": '"Example Library" business hours', "format": "json"}
+            return Response()
+
+    result = run(tools.public_venue_search(Http(), "What are the business hours for Example Library?"))
+    assert "Monday: 9 AM to 5 PM" in result
