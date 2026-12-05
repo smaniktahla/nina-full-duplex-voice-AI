@@ -65,7 +65,7 @@ def _ddgs(q):
 
 async def _searx_results(http, query):
     try:
-        async with http.get(SEARX + "/search", params={"q": query}, timeout=aiohttp.ClientTimeout(total=5)) as r:
+        async with http.get(SEARX + "/search", params={"q": query, "format": "json"}, timeout=aiohttp.ClientTimeout(total=5)) as r:
             r.raise_for_status()
             return (await r.json()).get("results") or []
     except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
