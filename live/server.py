@@ -713,10 +713,10 @@ class Session:
             venue_query = tools_mod.public_venue_query(said) if trip is None else None
             if trip or venue_query:
                 self.user_buf = ""
-                self.direct_reply = bool(trip)
+                self.direct_reply = True
                 self.sess.add_turn("user", said)
                 self.notes.capture("user", said)
-                self.pol.commit(text, text, "", "silent")
+                self.pol.record_direct(now, text)
                 if trip:
                     self.start_tool("calendar_eta", trip.request, trip=trip)
                 else:

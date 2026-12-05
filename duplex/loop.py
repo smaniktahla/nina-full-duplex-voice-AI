@@ -173,6 +173,11 @@ class PromptPolicy:
             pre += chat("user", u) + "<|im_start|>assistant\n<think>\n\n</think>\n\n" + a + "<|im_end|>\n"
         return pre + chat("user", user) + THINK_PREFIX
 
+    def record_direct(self, t_ms, text):
+        """Record a turn claimed by code before a model prompt was built."""
+        self.cur_user = fmt_user(t_ms, text, [], "")
+        self.commit(text, text, "", "silent")
+
     # --- record the tick's final decision
     def commit(self, text, user_words, out_text, kind):
         if self.mode == "snapshot":
