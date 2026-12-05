@@ -32,9 +32,9 @@ For example, `{"named":{"office":"office_kiosk"},"peers":{}}` recognizes
 `office_kiosk` from a service-token client. Browser voice clients can use a
 configured peer IP mapping.
 
-Nina forwards completed utterances from mapped screens to Home Assistant's
-`dashboard_manager_voice_utterance` event using its configured HA token. The
-Home Assistant REST event endpoint requires an administrator token. Dashboard Manager uses the event's
-`browser_id` and `text` to match topics and hold the dashboard in that browser.
-Install the corresponding Dashboard Manager update and configure topics like
-`weather, forecast` and `kuma, server uptime` in its dashboard settings.
+Nina sends completed utterances from mapped screens to Dashboard Manager via
+Home Assistant's `script.dashboard_show_for_utterance` service. For a
+display-only request Nina checks the kiosk's Browser Mod path sensor before
+confirming the dashboard opened. Update both Nina and Dashboard Manager to
+enable the acknowledgment. Configure topics like `weather, forecast` and
+`kuma, server uptime` in Dashboard Manager.

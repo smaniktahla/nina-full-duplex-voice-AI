@@ -230,6 +230,8 @@ class Session:
 
     def reset_conv(self):
         self.route_offer = None
+        self.dashboard_task = None
+        self.dashboard_replied = False
         self.camera_request = None
         self.pol = PromptPolicy("append_state", CFG["sentinel"], CFG["tick_ms"])
         facts = load_facts()
@@ -273,7 +275,7 @@ class Session:
             return
         if kind == "final":
             if self.dashboard_browser and text.strip() and not self.notes.dictating():
-                asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
+                self.dashboard_task = asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
             self.utt_n = getattr(self, "utt_n", 0) + 1
             asyncio.ensure_future(self.send(t="stt", kind=kind, text=text, id=self.utt_n))
@@ -303,6 +305,7 @@ class Session:
     # ------------------------------------------------------------ barge-in / cancellation
     def interrupt(self, why):
         log("INTERRUPT:", why)
+        self.dashboard_task = None
         self.gen += 1                                   # everything generated before now is obsolete
         if self.llm_task and not self.llm_task.done():
             self.llm_task.cancel()
@@ -510,12 +513,12 @@ class Session:
         return ev
 
     def _launch(self, j):
-        rev = j["rev"]
+        rev, gen = j["rev"], self.gen
 
         async def run():
             try:
                 k, g = j["kind"], j["goal"]
-                res = await (self.notes.finish(g) if k == "notes" else web_search(self.http, g) if k == "search" else ha_say(self.http, g) if k == "ha" else
+                res = await (weather(self.http, g) if k == "dashboard_weather" else self.notes.finish(g) if k == "notes" else web_search(self.http, g) if k == "search" else ha_say(self.http, g) if k == "ha" else
                              weather(self.http, g) if k == "weather" else calendar(self.http, g) if k == "calendar" else
                              tools_mod.timer_request(self.http, g) if k == "timer" else
                              tools_mod.clock_request(self.http, g) if k == "clock" else
@@ -539,7 +542,11 @@ class Session:
             self.sess.finish_task(j["id"])
             dt = (self.now() - j["t0"]) / 1000
             log("TOOL #%d %s done in %.1fs (rev %d) req=%s: %s" % (j["id"], j["kind"], dt, rev, (tools_mod._home.get("last_rid") if j["kind"] == "ha" else "-"), ("[scene description]" if j["kind"] == "vision" else res[:160])))
-            if j["kind"] in ("schedule", "team"):
+            if j["kind"] == "dashboard_weather" and gen != self.gen:
+                j["told"] = True
+                self.sess.task_told(j["id"])
+                return
+            if j["kind"] in ("schedule", "team", "dashboard_weather"):
                 # a read-back / confirmation is spoken exactly as code wrote it: the reply model must not paraphrase a time, title or calendar
                 j["told"] = True
                 self.sess.task_told(j["id"])
@@ -678,6 +685,7 @@ class Session:
                 await self.dismiss("Okay, I'm here if you need me.")
                 return
         if words:
+            self.dashboard_replied = False
             self.last_word_ms = now
             self.user_buf = (self.user_buf + " " + text).strip()
         silent_ms = now - self.last_word_ms
@@ -730,7 +738,35 @@ class Session:
                 self.sess.add_turn("user", self.last_final or argument)
                 self.start_tool(kind, argument)
             return
+        if self.dashboard_task and self.user_buf and not self.stt.in_utt:
+            if not self.dashboard_task.done():
+                if text:
+                    self.pol.commit(text, text, "", "silent")
+                return
+            dashboard, self.dashboard_task = self.dashboard_task.result(), None
+            reply = tools_mod.dashboard_reply(self.last_final, dashboard)
+            forecast = dashboard and not reply and claims.weather_question(self.last_final)
+            if reply or forecast:
+                said, self.user_buf = self.user_buf, ""
+                self.dashboard_replied = True
+                self.answer_open = False
+                self.cont_n = self.held_n = 0
+                self.sess.add_turn("user", said)
+                self.notes.capture("user", said)
+                self.pol.commit(text, text, reply, "speech" if reply else "silent")
+                if forecast:
+                    self.start_tool("dashboard_weather", claims.weather_when(self.last_final))
+                else:
+                    self.convo_add("user", said)
+                    self.convo_add("assistant", reply)
+                    self.sess.add_turn("assistant", reply)
+                    self.speak(reply, final=True)
+                    self.set_state("SPEAKING")
+                    await self.send(t="assistant", text=reply)
+                return
         events = self.take_results(now, text, silent_ms, speaking)
+        if self.dashboard_replied and not events:
+            return
         note_in = self.note_once
         if events:
             note_in = (note_in + " {tell the user the result now, in one or two short spoken sentences}").strip()
@@ -995,6 +1031,7 @@ class Session:
             self.slept_at = time.monotonic()
             self.stt.reset_utt()
             self.stt.pending = []
+            self.dashboard_task = None
             self.user_buf = ""; self.held_n = 0
             self.set_state("LISTENING")
             if self.wake_det:
@@ -1180,6 +1217,7 @@ class Session:
                     elif m.get("t") == "sleep":
                         await self.dismiss()
                     elif m.get("t") == "text" and m.get("text", "").strip():       # typed input: same path as recognised speech
+                        self.dashboard_task = None
                         await self.activate("typed")
                         self.camera_request = self.camera_intent(m["text"])
                         self.stt.pending += m["text"].split()

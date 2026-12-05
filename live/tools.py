@@ -107,20 +107,60 @@ def _hdr():
     return {"Authorization": "Bearer " + _ha_token(), "Content-Type": "application/json"}
 
 
+def dashboard_reply(text, result):
+    """Own display-only requests while leaving informational questions to their tools."""
+    if not result:
+        return ""
+    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    words = re.sub(r"^(?:hey |okay )?nina +", "", words)
+    if re.search(r"\b(?:and then|then|and (?:turn|switch|set|open|close|lock|unlock|tell))\b", words):
+        return ""
+    topic = result["topic"]
+    if words not in (topic, topic + "s") and not re.match(
+        r"^(?:(?:can|could|would) you |please )?(?:show me|show|open|display|pull up)\b", words
+    ):
+        return ""
+    name = result["name"]
+    if result["visible"]:
+        return f"The {name} dashboard is on this screen."
+    return f"I requested the {name} dashboard, but I couldn't confirm it opened."
+
+
 async def dashboard_utterance(http, browser, text):
-    """Notify Dashboard Manager of a finished utterance on a configured screen."""
+    """Dispatch with HA's matched entry and check the originating browser path."""
     if not isinstance(browser, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", browser) or not text.strip():
-        return
+        return None
     try:
         async with http.post(
-            HA_URL + "/api/events/dashboard_manager_voice_utterance",
+            HA_URL + "/api/services/script/dashboard_show_for_utterance?return_response",
             headers=_hdr(),
-            json={"browser_id": browser, "text": text},
-            timeout=aiohttp.ClientTimeout(total=3),
+            json={"browser_id": browser, "utterance": text},
+            timeout=aiohttp.ClientTimeout(total=2),
         ) as response:
             response.raise_for_status()
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
-        print("Dashboard Manager event failed:", type(exc).__name__, flush=True)
+            result = (await response.json()).get("service_response")
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError) as exc:
+        print("Dashboard Manager request failed:", type(exc).__name__, flush=True)
+        return None
+    if not isinstance(result, dict) or not all(
+        isinstance(result.get(field), str) and result[field] for field in ("path", "name", "topic")
+    ):
+        return None
+
+    path = result["path"].rstrip("/")
+    sensor = "sensor." + browser.lower().replace("-", "_") + "_browser_path"
+    result["visible"] = False
+    try:
+        async with asyncio.timeout(2):
+            while True:
+                current = (await _state(http, sensor)).get("state", "").split("?", 1)[0].rstrip("/")
+                if current == path or current.startswith(path + "/"):
+                    result["visible"] = True
+                    break
+                await asyncio.sleep(.2)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        pass
+    return result
 
 
 _home = {}
