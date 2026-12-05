@@ -40,7 +40,7 @@ from stt_stream import StreamingSTT                           # noqa: E402
 import wake_diag                                                                         # noqa: E402
 from wake import PHRASE_WAKE, WAKE_TOKENS, WORDS as WAKE_WORDS, WakeDetector            # noqa: E402
 import responder                                                                         # noqa: E402
-from needle_voice import random_ops                               # noqa: E402
+from needle_voice import navigation_ops, random_ops                               # noqa: E402
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
 import sightings  # noqa: E402
@@ -231,7 +231,7 @@ class Session:
     def reset_conv(self):
         self.route_offer = None
         self.dashboard_task = None
-        self.dashboard_replied = False
+        self.direct_reply = False
         self.camera_request = None
         self.pol = PromptPolicy("append_state", CFG["sentinel"], CFG["tick_ms"])
         facts = load_facts()
@@ -526,7 +526,7 @@ class Session:
                              tools_mod.team_request(self.http, g) if k == "team" else
                              tools_mod.random_request(self.http, g) if k == "random" else
                              self.route_display(g) if k == "display" else
-                             self.route_eta(g) if k == "nav" else
+                             self.route_eta(g) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
                              vision.describe(self.http) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
@@ -542,20 +542,21 @@ class Session:
             self.sess.finish_task(j["id"])
             dt = (self.now() - j["t0"]) / 1000
             log("TOOL #%d %s done in %.1fs (rev %d) req=%s: %s" % (j["id"], j["kind"], dt, rev, (tools_mod._home.get("last_rid") if j["kind"] == "ha" else "-"), ("[scene description]" if j["kind"] == "vision" else res[:160])))
-            if j["kind"] == "dashboard_weather" and gen != self.gen:
+            if j["kind"] in ("dashboard_weather", "calendar_eta") and gen != self.gen:
                 j["told"] = True
                 self.sess.task_told(j["id"])
                 return
-            if j["kind"] in ("schedule", "team", "dashboard_weather"):
+            if j["kind"] in ("schedule", "team", "dashboard_weather", "calendar_eta"):
                 # a read-back / confirmation is spoken exactly as code wrote it: the reply model must not paraphrase a time, title or calendar
                 j["told"] = True
                 self.sess.task_told(j["id"])
                 self.convo_add("user", j["goal"])
-                self.convo_add("assistant", res)
-                self.sess.add_turn("assistant", res)
-                self.speak(res, final=True)
+                reply = res.removeprefix("[DONE] ").removeprefix("[NOT DONE] ") if k == "calendar_eta" else res
+                self.convo_add("assistant", reply)
+                self.sess.add_turn("assistant", reply)
+                self.speak(reply, final=True)
                 self.set_state("SPEAKING")
-                await self.send(t="assistant", text=res)
+                await self.send(t="assistant", text=reply)
             await self.send(t="tool", id=j["id"], kind=j["kind"], task=self.job_title(j), status="done", secs=round(dt, 1))
 
         t = asyncio.ensure_future(run())
@@ -685,7 +686,7 @@ class Session:
                 await self.dismiss("Okay, I'm here if you need me.")
                 return
         if words:
-            self.dashboard_replied = False
+            self.direct_reply = False
             self.last_word_ms = now
             self.user_buf = (self.user_buf + " " + text).strip()
         silent_ms = now - self.last_word_ms
@@ -694,6 +695,19 @@ class Session:
         if RESPONDER and self.resp_task is not None and not self.resp_task.done():
             if text:
                 self.pol.commit(text, text, "", "silent")                  # input keeps flowing (user_buf above); the reply in progress owns the output
+            return
+        if (self.user_buf and not self.stt.in_utt and not self.stt.pending
+                and navigation_ops.calendar_eta(self.user_buf) and tools_mod.nav_configured()):
+            if speaking:
+                if text:
+                    self.pol.commit(text, text, "", "silent")
+                return
+            said, self.user_buf = self.user_buf, ""
+            self.direct_reply = True
+            self.sess.add_turn("user", said)
+            self.notes.capture("user", said)
+            self.pol.commit(text, text, "", "silent")
+            self.start_tool("calendar_eta", said)
             return
         if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
                 and tools_mod.routine_owns(self.user_buf)):
@@ -750,7 +764,7 @@ class Session:
             forecast = dashboard and not reply and claims.weather_question(self.last_final)
             if reply or forecast:
                 said, self.user_buf = self.user_buf, ""
-                self.dashboard_replied = True
+                self.direct_reply = True
                 self.answer_open = False
                 self.cont_n = self.held_n = 0
                 self.sess.add_turn("user", said)
@@ -767,7 +781,7 @@ class Session:
                     await self.send(t="assistant", text=reply)
                 return
         events = self.take_results(now, text, silent_ms, speaking)
-        if self.dashboard_replied and not events:
+        if self.direct_reply and not events:
             return
         note_in = self.note_once
         if events:

@@ -349,6 +349,55 @@ def pick_event(text: str, events: list, now: dt.datetime, horizon_h: float = HOR
     return None, "Your next event, %s at %s, doesn't have a location, so I can't work out the drive." % (e.summary, clock(e.start)), "no_location"
 
 
+_EVENT_TITLE = re.compile(r"\b(?:birthday|appointment|meeting|calendar event|party|recital|rehearsal|practice|ceremony|wedding)\b", re.I)
+_EVENT_DAY = re.compile(
+    r"\s+(?:(?:on|this|next)\s+)?(?:today|tonight|tomorrow|yesterday|"
+    r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|week)$",
+    re.I,
+)
+_EVENT_TIME = re.compile(r"\s+at (1[0-2]|0?[1-9])(?::([0-5][0-9]))?\s*([ap])m\b", re.I)
+_ORDINALS = (
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth "
+    "thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
+).split()
+
+
+def calendar_eta(text: str) -> bool:
+    """An explicit request to travel to something that sounds like an event."""
+    intent, destination = parse(text)
+    return intent == "eta" and bool(_EVENT_TITLE.search(destination) and (_STRONG.search(text) or _DISTANCE.search(text)))
+
+
+def match_eta_events(destination: str, events: list) -> list:
+    """Match a title, with optional day and time qualifiers, without using its venue as a guess."""
+    time_match = _EVENT_TIME.search(destination)
+    title = _EVENT_DAY.sub("", _EVENT_TIME.sub("", destination))
+
+    def title_key(value):
+        value = re.sub(r"[’']s\b", "", value.lower())
+        value = re.sub(r"\bbirthday party\b", "birthday", value)
+        value = re.sub(r"\b(\d+)(?:st|nd|rd|th)\b", r"\1", value)
+        return " ".join(str(_ORDINALS.index(w) + 1) if w in _ORDINALS else w for w in _norm(value).split())
+
+    wanted = title_key(title)
+    if not wanted:
+        return []
+    candidates = []
+    for event in events:
+        if time_match:
+            hour = int(time_match[1]) % 12 + (12 if time_match[3].lower() == "p" else 0)
+            if event.all_day or (event.start.hour, event.start.minute) != (hour, int(time_match[2] or 0)):
+                continue
+        candidates.append((title_key(event.summary), event))
+    exact = [event for key, event in candidates if key == wanted]
+    if exact:
+        return exact
+    # Repeated letters are a common name transcription difference (e.g. Hanna/Hana).
+    # Require every other character to agree, and keep all ties for clarification.
+    simple = re.sub(r"([a-z])\1+", r"\1", wanted)
+    return [event for key, event in candidates if re.sub(r"([a-z])\1+", r"\1", key) == simple]
+
+
 # ----------------------------------------------------------------------------------------------- the request
 async def handle(text: str, ctx: NavContext | None, cfg: NavConfig, now: dt.datetime | None = None) -> ToolResult:
     now = now or dt.datetime.now().astimezone()
@@ -358,8 +407,9 @@ async def handle(text: str, ctx: NavContext | None, cfg: NavConfig, now: dt.date
     if not cfg.api_key or not cfg.post_json or not cfg.home:
         return _fail("not_configured", "Navigation isn't set up yet: it needs a Google Maps key.", Status.UNAVAILABLE)
     active = cfg.store.get() if cfg.store else None
-    if intent == "leave" and ctx and ctx.event_start and ctx.destination:
-        dest = ""                                                              # the caller matched a calendar event: the words after 'for' name the event, not a place
+    event_eta = intent == "eta" and ctx and ctx.title and ctx.destination
+    if event_eta or (intent == "leave" and ctx and ctx.event_start and ctx.destination):
+        dest = ""  # The matched event's location is the route destination.
     label, query = resolve_place(dest, cfg.places) if dest else ("", "")
     raw = query or (active.destination_label if (intent == "send" and active) else "") or (ctx.destination if ctx else "")
     if not raw:
@@ -406,7 +456,10 @@ async def handle(text: str, ctx: NavContext | None, cfg: NavConfig, now: dt.date
     miles = meters / 1609.344
     dist = ("%.0f" % miles if miles >= 10 else "%.1f" % miles).replace(".0", "")
     plural = "" if dist == "1" else "s"
-    if _FAR.search(text or ""):                                           # "how far is it to X": the distance first, then the drive
+    if event_eta:
+        speech = "It's about %s by car to %s, around %s mile%s with current traffic%s." % (
+            spoken_minutes(secs), ctx.title, dist, plural, traffic_note(secs, static))
+    elif _FAR.search(text or ""):                                           # "how far is it to X": the distance first, then the drive
         if target.spoken:                                                 # name the place Google picked, so a wrong guess is caught by ear
             speech = "%s is about %s mile%s away, around %s by car with current traffic%s." % (target.spoken, dist, plural, spoken_minutes(secs), traffic_note(secs, static))
         else:
@@ -417,7 +470,7 @@ async def handle(text: str, ctx: NavContext | None, cfg: NavConfig, now: dt.date
         speech = "It's about %s by car with current traffic%s, %.0f mile%s." % (spoken_minutes(secs), traffic_note(secs, static), miles, "" if round(miles) == 1 else "s")
     tel = {"code": "eta", "eta_s": secs, "static_s": static, "meters": meters, "resolved": target.source}
     if cfg.store is not None and parsed and parsed[0]:
-        kept = cfg.store.set(target.label or raw, parsed[0], parsed[1], parsed[2])         # the route the user was just told about becomes the active route
+        kept = cfg.store.set(ctx.title if event_eta else (target.label or raw), parsed[0], parsed[1], parsed[2])         # the route the user was just told about becomes the active route
         tel.update(routes=len(parsed[0]), route_id=kept.id)
         if cfg.offer_display:
             speech += OFFER
@@ -484,7 +537,7 @@ def owns(text: str, store=None, places: dict = None) -> bool:
     the caller that has it."""
     intent, dest = parse(text)
     if intent == "eta":
-        return place_ok(dest, bool(_STRONG.search(text or "") or _DISTANCE.search(text or "")), places)
+        return calendar_eta(text) or place_ok(dest, bool(_STRONG.search(text or "") or _DISTANCE.search(text or "")), places)
     if intent == "send":
         return bool(dest) or bool(store and store.get())
     if intent == "leave":                                                       # the caller (tools.nav_request) looks up the calendar event; with none it says so

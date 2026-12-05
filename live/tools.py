@@ -355,19 +355,45 @@ async def _calendar_events(http, start, end):
 
 async def nav_request(http, text, cfg=None, events=None):
     """Spoken navigation request -> navigation_ops. Reply convention as ha_say. The ETA answer stores the route and may end with an offer to show it.
-    'When should I leave (for X)' needs the calendar: the event is picked here (navigation_ops.pick_event) and its location and start go in as context."""
+    A travel-time question can use the named event's venue. 'When should I leave (for X)' also needs the calendar: the event is picked here (navigation_ops.pick_event) and its location and start go in as context."""
     import datetime as dt
-    from needle_voice import navigation_ops as nav
+    from needle_voice import agenda_ops, navigation_ops as nav
     from needle_voice.result import Status
     cfg = cfg or await nav_cfg(http)
     ctx = None
-    if nav.parse(text)[0] == "leave":
+    intent, destination = nav.parse(text)
+    if intent == "eta" and destination:
+        now = dt.datetime.now().astimezone()
+        days, _ = agenda_ops.resolve_days(text, now)
+        start = dt.datetime.combine(days[0], dt.time.min, now.tzinfo)
+        end = dt.datetime.combine(days[-1] + dt.timedelta(days=1), dt.time.min, now.tzinfo)
+        if events is None and http is not None:
+            try:
+                events = await asyncio.wait_for(_calendar_events(http, start, end), timeout=3)
+            except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError):
+                events = []
+        matches = nav.match_eta_events(destination, [e for e in events or [] if e.start < end and e.end > start])
+        if len(matches) > 1:
+            choices = ", ".join(
+                f"{e.summary} on {e.start.strftime('%A %B %-d')}" + ("" if e.all_day else f" at {nav.clock(e.start)}")
+                for e in sorted(matches, key=lambda e: e.start)[:3]
+            )
+            return "[NOT DONE] Which calendar event should I use? I found " + choices + "."
+        if matches:
+            event = matches[0]
+            venue = (event.location or "").strip()
+            if not venue or re.match(r"^(?:https?://|online$|virtual$)", venue, re.I):
+                return f"[NOT DONE] {event.summary} doesn't have a street address or venue on the calendar. Where is it being held?"
+            ctx = nav.NavContext(venue, event.start, event.summary)
+        elif nav.calendar_eta(text):
+            return "[NOT DONE] I couldn't match that event on your calendar for that day. What's the venue or address?"
+    if intent == "leave":
         now = dt.datetime.now().astimezone()
         evs = events if events is not None else await _calendar_events(http, now - dt.timedelta(minutes=15), now + dt.timedelta(hours=nav.HORIZON_H))
         ev, why, kind = nav.pick_event(text, evs, now)
         if ev is not None:
             ctx = nav.NavContext(ev.location, ev.start, ev.summary)
-        elif not (kind == "no_match" and nav.parse(text)[1]):                    # a named PLACE with no matching event goes on to ask what time you need to be there
+        elif not (kind == "no_match" and destination):                    # a named PLACE with no matching event goes on to ask what time you need to be there
             return "[NOT DONE] " + why
     res = await nav.handle(text, ctx, cfg)
     if res.telemetry.get("offer"):
