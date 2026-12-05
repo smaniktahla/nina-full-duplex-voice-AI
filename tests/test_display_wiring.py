@@ -128,7 +128,7 @@ def test_nav_is_off_without_a_key(monkeypatch, tmp_path):
 def test_server_replaces_model_tools_for_navigation_and_display():
     src = open(os.path.join(os.path.dirname(__file__), "..", "live", "server.py")).read()
     assert 'tools_mod.claim(utter_d, offered=self.route_offer_fresh())' in src
-    assert 'k == "nav"' in src and '"display", "nav", "random"' in src and 'on_phone=kiosk_phone' in src
+    assert 'k in ("nav", "calendar_eta")' in src and '"display", "nav", "random"' in src and 'on_phone=kiosk_phone' in src
     assert "import claims" in src and "claims.calendar_when" in src and "claims.weather_when" in src               # one routing table, shared with tests/test_routing_corpus.py
 
 
@@ -270,3 +270,138 @@ def test_leave_by_picks_the_calendar_event_and_says_when_there_is_none(monkeypat
     assert out.startswith("[NOT DONE] Your next event, Standup") and "doesn't have a location" in out
     out = run(tools.nav_request(None, "when should I leave to get to Takoda Beer Garden", cfg=nav_cfg_fake(rs.RouteStore()), events=[mk("Dentist", 5)]))
     assert out == "[NOT DONE] What time do you need to be there?"                                                             # a named place, no matching event: ask for the time
+
+
+def test_event_eta_uses_calendar_address_and_keeps_route_offer(monkeypatch):
+    import datetime as dt
+    from needle_voice.calendar_ops import Event
+
+    now = dt.datetime.now().astimezone()
+    day = now.date() + dt.timedelta(days=1)
+    start = dt.datetime.combine(day, dt.time(14), now.tzinfo)
+    venue = "12 Example Road"
+    event = Event("Hana's 10th Birthday", start, start + dt.timedelta(hours=1), False, venue)
+    calls = []
+
+    async def events(http, beginning, end):
+        assert beginning.date() == day
+        assert end.date() == day + dt.timedelta(days=1)
+        return [event]
+
+    async def directions(url, headers, body):
+        calls.append(body["destination"])
+        return 200, DETAIL
+
+    monkeypatch.setattr(tools, "_calendar_events", events)
+    store = rs.RouteStore()
+    cfg = nav_cfg_fake(store)
+    cfg.post_json = directions
+    request = "How long would it take us to get to Hanna's tenth birthday party tomorrow?"
+    assert claims.claim(request) == "nav"
+    out = run(tools.nav_request(object(), request, cfg=cfg))
+    assert calls == [{"address": venue}]
+    assert "20 minutes by car to Hana's 10th Birthday" in out
+    assert out.endswith("Want me to show it on the kitchen screen?")
+    assert store.get().destination_label == event.summary
+
+
+def test_event_eta_asks_for_venue_or_which_event_instead_of_routing():
+    import datetime as dt
+    from needle_voice.calendar_ops import Event
+
+    now = dt.datetime.now().astimezone()
+    start = dt.datetime.combine(now.date(), dt.time(14), now.tzinfo)
+    make = lambda at, venue: Event("Example Birthday", at, at + dt.timedelta(hours=1), False, venue)
+    request = "How long to drive to Example Birthday today?"
+    cfg = nav_cfg_fake(rs.RouteStore())
+    event = make(start, "")
+    assert "Where is it being held?" in run(tools.nav_request(None, request, cfg=cfg, events=[event]))
+    assert "couldn't match" in run(tools.nav_request(None, request, cfg=cfg, events=[]))
+    events = [make(start, "12 Example Road"), make(start + dt.timedelta(hours=2), "34 Example Road")]
+    ambiguous = run(tools.nav_request(None, request, cfg=cfg, events=events))
+    assert "What time does your event start?" in ambiguous and "2:00 PM" in ambiguous and "4:00 PM" in ambiguous
+    assert cfg.store.get() is None
+    out = run(tools.nav_request(None, "How long to drive to Example Birthday today at 4 PM?", cfg=cfg, events=events))
+    assert out.startswith("[DONE] ") and cfg.store.get().destination_label == "Example Birthday"
+
+
+def test_event_eta_clarifies_start_time_then_uses_the_selected_address():
+    import datetime as dt
+    from needle_voice.calendar_ops import Event
+
+    now = dt.datetime.now().astimezone()
+    start = dt.datetime.combine(now.date(), dt.time(14), now.tzinfo)
+    events = [
+        Event("Example Birthday", start, start + dt.timedelta(hours=1), False, "12 Example Road"),
+        Event("Example Birthday", start + dt.timedelta(hours=2), start + dt.timedelta(hours=3), False, "34 Example Road"),
+    ]
+    trip = tools.EventTrip("How long to drive to Example Birthday?")
+    sent = []
+
+    async def directions(url, headers, body):
+        sent.append(body["destination"])
+        return 200, DETAIL
+
+    cfg = nav_cfg_fake(rs.RouteStore())
+    cfg.post_json = directions
+    assert "What time" in run(tools.nav_request(None, trip.request, cfg=cfg, events=events, trip=trip))
+    assert not sent and not trip.answer("show me the weather")
+    assert trip.answer("the 4 PM one")
+    assert run(tools.nav_request(None, trip.request, cfg=cfg, trip=trip)).startswith("[DONE]")
+    assert sent == [{"address": "34 Example Road"}]
+
+
+def test_venue_followup_uses_hosted_public_details_and_corroborated_address(monkeypatch):
+    request = "How long to drive to Example Birthday?"
+    trip = tools.EventTrip(request)
+    cfg = nav_cfg_fake(rs.RouteStore())
+    calls = []
+
+    async def search(http, query):
+        calls.append(("searxng", query))
+        return [{"title": "Example Library", "content": "20 Library Road, Example City. Open until 5 pm."}]
+
+    async def places(config, query):
+        assert query == "Example Library"
+        return [nav.Place("Example Library", "20 Library Road, Example City", 40, -73)]
+
+    async def directions(url, headers, body):
+        calls.append(("maps", body["destination"]))
+        return 200, DETAIL
+
+    monkeypatch.setattr(tools, "_searx_results", search)
+    monkeypatch.setattr(nav, "find_places", places)
+    cfg.post_json = directions
+    assert "venue or address" in run(tools.nav_request(None, request, cfg=cfg, events=[], trip=trip))
+    assert trip.answer("It's at Example Library")
+    assert run(tools.nav_request(object(), request, cfg=cfg, trip=trip)).startswith("[DONE]")
+    assert calls == [
+        ("searxng", '"Example Library" street address'),
+        ("maps", {"address": "20 Library Road, Example City"}),
+    ]
+    assert "Open until 5 pm" in run(tools.public_venue_search(object(), "What are Example Library's opening hours?"))
+    assert calls[-1] == ("searxng", '"Example Library" opening hours')
+    assert tools.public_venue_query("What's the phone number for my dentist?") is None
+    assert tools.public_venue_query("What's the phone number for Example Library?") == ("Example Library", "phone number")
+
+
+def test_unconfirmed_venue_asks_for_city_and_never_routes(monkeypatch):
+    calls = []
+
+    async def search(http, query):
+        calls.append(query)
+        return [{"title": "Another venue", "content": "120 Library Road"}]
+
+    async def places(config, query):
+        return [nav.Place("Example Library", "20 Library Road, Example City", 40, -73)]
+
+    monkeypatch.setattr(tools, "_searx_results", search)
+    monkeypatch.setattr(nav, "find_places", places)
+    trip = tools.EventTrip("How long to drive to Example Birthday?", field="venue")
+    assert trip.answer("At Example Library")
+    cfg = nav_cfg_fake(rs.RouteStore())
+    assert "What city or street address" in run(tools.nav_request(object(), trip.request, cfg=cfg, trip=trip))
+    assert cfg.store.get() is None
+    assert trip.answer("In Example City")
+    run(tools.nav_request(object(), trip.request, cfg=cfg, trip=trip))
+    assert calls == ['"Example Library" street address', '"Example Library" Example City street address']

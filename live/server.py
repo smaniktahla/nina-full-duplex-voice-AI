@@ -40,7 +40,7 @@ from stt_stream import StreamingSTT                           # noqa: E402
 import wake_diag                                                                         # noqa: E402
 from wake import PHRASE_WAKE, WAKE_TOKENS, WORDS as WAKE_WORDS, WakeDetector            # noqa: E402
 import responder                                                                         # noqa: E402
-from needle_voice import random_ops                               # noqa: E402
+from needle_voice import navigation_ops, random_ops                               # noqa: E402
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
 import sightings  # noqa: E402
@@ -197,8 +197,11 @@ class Session:
         active = tools_mod.route_store().get() if self.route_offer else None
         return bool(active and active.id == self.route_offer[0] and time.monotonic() < self.route_offer[1])
 
-    async def route_eta(self, text):
-        result = await tools_mod.nav_request(self.http, text)
+    async def route_eta(self, text, trip=None):
+        gen = self.gen
+        result = await tools_mod.nav_request(self.http, text, trip=trip)
+        if trip and gen == self.gen and trip.field:
+            self.event_trip = (trip, time.monotonic() + tools_mod.OFFER_TTL_S)
         if "Want me to show it on the kitchen screen?" in result:
             active = tools_mod.route_store().get()
             if active:
@@ -230,8 +233,9 @@ class Session:
 
     def reset_conv(self):
         self.route_offer = None
+        self.event_trip = None
         self.dashboard_task = None
-        self.dashboard_replied = False
+        self.direct_reply = False
         self.camera_request = None
         self.pol = PromptPolicy("append_state", CFG["sentinel"], CFG["tick_ms"])
         facts = load_facts()
@@ -406,7 +410,7 @@ class Session:
         words and end its turn, which is what chopped results into 'You have a tour at / twelve-thirty, an S / BA / payment / at...'."""
         lines = "\n".join("The user asked: %s\nThe %s tool returned: %s" % (self.job_title(j), j["kind"], j["res"][:1500]) for j in events)
         prompt = (chat("system", "You are Nina, a friendly voice assistant. Reply in plain spoken English, at most two short sentences, no markdown, no lists, "
-                       "no symbols. Say numbers and times the way people say them. Use only facts from the tool result; if it does not contain what was asked, "
+                       "no symbols. Say numbers and times the way people say them. For public venue results, ask for the city if more than one venue could match. Use only facts from the tool result; if it does not contain what was asked, "
                        "say so briefly. If the tool result ends with a question (for example an offer to show something), keep that question and ask it as the last thing you say.") +
                       chat("user", lines + "\nTell the user the answer now.") + THINK_PREFIX)
         body = {"prompt": prompt, "n_predict": 100, "temperature": 0.2, "cache_prompt": True, "stop": ["<|im_end|>", "\n"]}
@@ -518,7 +522,8 @@ class Session:
         async def run():
             try:
                 k, g = j["kind"], j["goal"]
-                res = await (weather(self.http, g) if k == "dashboard_weather" else self.notes.finish(g) if k == "notes" else web_search(self.http, g) if k == "search" else ha_say(self.http, g) if k == "ha" else
+                res = await (weather(self.http, g) if k == "dashboard_weather" else self.notes.finish(g) if k == "notes" else web_search(self.http, g) if k == "search" else
+                             tools_mod.public_venue_search(self.http, g) if k == "venue_search" else ha_say(self.http, g) if k == "ha" else
                              weather(self.http, g) if k == "weather" else calendar(self.http, g, browser=self.dashboard_browser or "") if k == "calendar" else
                              tools_mod.timer_request(self.http, g) if k == "timer" else
                              tools_mod.clock_request(self.http, g) if k == "clock" else
@@ -526,7 +531,7 @@ class Session:
                              tools_mod.team_request(self.http, g) if k == "team" else
                              tools_mod.random_request(self.http, g) if k == "random" else
                              self.route_display(g) if k == "display" else
-                             self.route_eta(g) if k == "nav" else
+                             self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
                              vision.describe(self.http) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
@@ -542,20 +547,21 @@ class Session:
             self.sess.finish_task(j["id"])
             dt = (self.now() - j["t0"]) / 1000
             log("TOOL #%d %s done in %.1fs (rev %d) req=%s: %s" % (j["id"], j["kind"], dt, rev, (tools_mod._home.get("last_rid") if j["kind"] == "ha" else "-"), ("[scene description]" if j["kind"] == "vision" else res[:160])))
-            if j["kind"] == "dashboard_weather" and gen != self.gen:
+            if j["kind"] in ("dashboard_weather", "calendar_eta") and gen != self.gen:
                 j["told"] = True
                 self.sess.task_told(j["id"])
                 return
-            if j["kind"] in ("schedule", "team", "dashboard_weather"):
+            if j["kind"] in ("schedule", "team", "dashboard_weather", "calendar_eta"):
                 # a read-back / confirmation is spoken exactly as code wrote it: the reply model must not paraphrase a time, title or calendar
                 j["told"] = True
                 self.sess.task_told(j["id"])
                 self.convo_add("user", j["goal"])
-                self.convo_add("assistant", res)
-                self.sess.add_turn("assistant", res)
-                self.speak(res, final=True)
+                reply = res.removeprefix("[DONE] ").removeprefix("[NOT DONE] ") if k == "calendar_eta" else res
+                self.convo_add("assistant", reply)
+                self.sess.add_turn("assistant", reply)
+                self.speak(reply, final=True)
                 self.set_state("SPEAKING")
-                await self.send(t="assistant", text=res)
+                await self.send(t="assistant", text=reply)
             await self.send(t="tool", id=j["id"], kind=j["kind"], task=self.job_title(j), status="done", secs=round(dt, 1))
 
         t = asyncio.ensure_future(run())
@@ -577,10 +583,10 @@ class Session:
                 who = spk["id"]
         return await tools_mod.schedule_request(self.http, text, who)
 
-    def start_tool(self, kind, task):
+    def start_tool(self, kind, task, *, trip=None):
         st = self.sess.add_task(kind, task)
         j = {"id": st.id, "kind": kind, "goal": task, "refine": [], "rev": 0, "t0": self.now(), "done": False,
-             "told": False, "res": "", "cancelled": False}
+             "told": False, "res": "", "cancelled": False, "trip": trip}
         self.jobs.append(j)
         log("TOOL #%d %s started: %r" % (j["id"], kind, task))
         asyncio.ensure_future(self.send(t="tool", id=j["id"], kind=kind, task=task, status="started"))
@@ -685,7 +691,7 @@ class Session:
                 await self.dismiss("Okay, I'm here if you need me.")
                 return
         if words:
-            self.dashboard_replied = False
+            self.direct_reply = False
             self.last_word_ms = now
             self.user_buf = (self.user_buf + " " + text).strip()
         silent_ms = now - self.last_word_ms
@@ -695,6 +701,27 @@ class Session:
             if text:
                 self.pol.commit(text, text, "", "silent")                  # input keeps flowing (user_buf above); the reply in progress owns the output
             return
+        if self.user_buf and not speaking and not self.stt.in_utt and not self.stt.pending:
+            said = self.user_buf
+            trip = None
+            if navigation_ops.calendar_eta(said) and tools_mod.nav_configured():
+                self.event_trip = None
+                trip = tools_mod.EventTrip(said)
+            elif self.event_trip and time.monotonic() < self.event_trip[1] and self.event_trip[0].answer(said):
+                trip, _ = self.event_trip
+                self.event_trip = None
+            venue_query = tools_mod.public_venue_query(said) if trip is None else None
+            if trip or venue_query:
+                self.user_buf = ""
+                self.direct_reply = bool(trip)
+                self.sess.add_turn("user", said)
+                self.notes.capture("user", said)
+                self.pol.commit(text, text, "", "silent")
+                if trip:
+                    self.start_tool("calendar_eta", trip.request, trip=trip)
+                else:
+                    self.start_tool("venue_search", said)
+                return
         if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
                 and tools_mod.routine_owns(self.user_buf)):
             # a finished "good morning" / "good night": code runs the routine. The tick model must not get to decide (it picks silence for a bare greeting).
@@ -750,7 +777,7 @@ class Session:
             forecast = dashboard and not reply and claims.weather_question(self.last_final)
             if reply or forecast:
                 said, self.user_buf = self.user_buf, ""
-                self.dashboard_replied = True
+                self.direct_reply = True
                 self.answer_open = False
                 self.cont_n = self.held_n = 0
                 self.sess.add_turn("user", said)
@@ -767,7 +794,7 @@ class Session:
                     await self.send(t="assistant", text=reply)
                 return
         events = self.take_results(now, text, silent_ms, speaking)
-        if self.dashboard_replied and not events:
+        if self.direct_reply and not events:
             return
         note_in = self.note_once
         if events:
