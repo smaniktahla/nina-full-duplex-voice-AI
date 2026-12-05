@@ -519,7 +519,7 @@ class Session:
             try:
                 k, g = j["kind"], j["goal"]
                 res = await (weather(self.http, g) if k == "dashboard_weather" else self.notes.finish(g) if k == "notes" else web_search(self.http, g) if k == "search" else ha_say(self.http, g) if k == "ha" else
-                             weather(self.http, g) if k == "weather" else calendar(self.http, g) if k == "calendar" else
+                             weather(self.http, g) if k == "weather" else calendar(self.http, g, browser=self.dashboard_browser or "") if k == "calendar" else
                              tools_mod.timer_request(self.http, g) if k == "timer" else
                              tools_mod.clock_request(self.http, g) if k == "clock" else
                              tools_mod.routine_request(self.http, g) if k == "routine" else
@@ -745,6 +745,8 @@ class Session:
                 return
             dashboard, self.dashboard_task = self.dashboard_task.result(), None
             reply = tools_mod.dashboard_reply(self.last_final, dashboard)
+            if reply and claims.CAL_RE.search(self.last_final):
+                reply = ""  # A calendar request also needs its current agenda data.
             forecast = dashboard and not reply and claims.weather_question(self.last_final)
             if reply or forecast:
                 said, self.user_buf = self.user_buf, ""
@@ -840,7 +842,7 @@ class Session:
         if kind == "speech" and not re.search(r"\w", out):               # a forced 'speech' of pure punctuation is just silence
             kind, out = "silent", ""
         # don't start talking over a user who is still mid-sentence (the model sees partial words): wait for the sentence, except danger
-        if (not events and not speaking and self.stt.in_utt and (kind == "speech" or tool) and not DANGER.search(text + " " + self.user_buf)):
+        if (not events and (not speaking or self.dashboard_browser) and self.stt.in_utt and (kind == "speech" or tool) and not DANGER.search(text + " " + self.user_buf)):
             log("   (held back: user still mid-utterance) %r" % (out or raw))
             kind, out, tool, note = "silent", "", None, "held-mid-utterance"
             self.held_n = 1

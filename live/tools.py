@@ -107,17 +107,22 @@ def _hdr():
     return {"Authorization": "Bearer " + _ha_token(), "Content-Type": "application/json"}
 
 
+def dashboard_text(text):
+    """Canonicalize the uptime topic when speech recognition splits the word."""
+    return re.sub(r"\bup[ -]+time\b", "uptime", text, flags=re.I)
+
+
 def dashboard_reply(text, result):
     """Own display-only requests while leaving informational questions to their tools."""
     if not result:
         return ""
-    words = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
-    words = re.sub(r"^(?:hey |okay )?nina +", "", words)
+    words = re.sub(r"[^a-z0-9]+", " ", dashboard_text(text).lower()).strip()
+    words = re.sub(r"^(?:(?:hey |ok |okay )?(?:nina +)|(?:ok|okay) +)", "", words)
     if re.search(r"\b(?:and then|then|and (?:turn|switch|set|open|close|lock|unlock|tell))\b", words):
         return ""
     topic = result["topic"]
     if words not in (topic, topic + "s") and not re.match(
-        r"^(?:(?:can|could|would) you |please )?(?:show me|show|open|display|pull up)\b", words
+        r"^(?:(?:can|could|would) you |please )?(?:show me|show|open|display|pull up|how about|what about)\b", words
     ):
         return ""
     name = result["name"]
@@ -134,7 +139,7 @@ async def dashboard_utterance(http, browser, text):
         async with http.post(
             HA_URL + "/api/services/script/dashboard_show_for_utterance?return_response",
             headers=_hdr(),
-            json={"browser_id": browser, "utterance": text},
+            json={"browser_id": browser, "utterance": dashboard_text(text)},
             timeout=aiohttp.ClientTimeout(total=2),
         ) as response:
             response.raise_for_status()
@@ -404,12 +409,36 @@ def agenda_doc():
     return doc
 
 
-async def agenda_popup(http, events, days, title, now):
+async def agenda_popup(http, events, days, title, now, browser=None):
+    from dataclasses import replace
     from needle_voice import agenda_ops, display_ops
     try:
         doc = agenda_ops.build_document(events, days, now, hold_s=AGENDA_HOLD_S, title=title if len(days) > 1 else "")
-        store, io, cfg = display_env(http)
-        cfg.agenda_hold_s = AGENDA_HOLD_S
+        _, io, cfg = display_env(http)
+        cfg = replace(cfg, agenda_hold_s=AGENDA_HOLD_S)
+        if browser:
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", browser):
+                return
+            primary = (await _state(http, "input_text.dashboard_manager_target_browser")).get("state")
+            sensor = "sensor." + browser.lower().replace("-", "_") + "_browser_path"
+
+            async def show_page(path, hold_s):
+                if browser == primary:
+                    endpoint = "/api/services/script/turn_on"
+                    payload = {"entity_id": "script.dashboard_show", "variables": {
+                        "dashboard": path, "target_browser": browser, "hold_seconds": hold_s,
+                    }}
+                else:
+                    endpoint = "/api/events/dashboard_manager_kiosk_voice_view"
+                    payload = {"browser_id": browser, "path": path, "seconds": hold_s}
+                async with http.post(HA_URL + endpoint, headers=_hdr(), json=payload,
+                                     timeout=aiohttp.ClientTimeout(total=3)) as response:
+                    return response.ok
+
+            io = replace(io, show_page=show_page)
+            cfg = replace(cfg, targets={browser.lower(): sensor}, default_target=browser.lower(),
+                          active_flag=cfg.active_flag if browser == primary else "")
+
         res = await display_ops.show_agenda(io, cfg, doc)
         print("agenda popup: %s %s %s" % (res.status.value, res.reason, agenda_ops.summary(doc)), flush=True)
     except Exception as e:                                                       # noqa: BLE001 - a failed popup must never break the answer
@@ -725,7 +754,7 @@ def _day_label(days, now):
     return "%s to %s" % (d0.strftime("%A %B %-d"), d1.strftime("%A %B %-d"))
 
 
-async def calendar(http, when="today"):
+async def calendar(http, when="today", *, browser=None):
     """Answer a calendar question and, when a kitchen display is configured, pop the day's agenda up on it (a side effect: the answer is spoken either way).
     `when`: today | tomorrow | week | weekend | next week | a weekday name | 'date:YYYY-MM-DD' (anything agenda_ops.resolve_days understands)."""
     import datetime as dt
@@ -755,9 +784,9 @@ async def calendar(http, when="today"):
     cals = CALENDARS or [i for i in await _states_list(http) if i.startswith("calendar.") and not any(x in i for x in household.get("calendar_exclude", None))]
     evs = sorted((x for part in await asyncio.gather(*[one(c) for c in cals]) for x in part),
                  key=lambda p: (p[0].get("start", {}).get("dateTime") or p[0].get("start", {}).get("date") or ""))
-    if KIOSK_TARGETS:                                                                  # the agenda on the kitchen screen: never delays or changes the spoken answer
+    if browser or (browser is None and KIOSK_TARGETS):  # voice sessions with no mapped kiosk get a spoken answer only
         norm = [x for e, ent in evs for x in calendar_ops.parse_events([e], now.tzinfo, ent)]
-        asyncio.ensure_future(agenda_popup(http, norm, days, title, now))
+        asyncio.ensure_future(agenda_popup(http, norm, days, title, now, browser))
     if not evs:
         return "No events on the calendar for %s." % _day_label(days, now)
     lines, locs = [], []

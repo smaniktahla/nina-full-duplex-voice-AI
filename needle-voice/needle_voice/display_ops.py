@@ -326,7 +326,7 @@ async def show_agenda(io: DisplayIO, cfg: DisplayConfig, doc: dict, target: Opti
         return _res(Status.UNSUPPORTED, None, "agenda_not_configured")
     if await _path(io, sensor) is None:
         return _res(Status.UNAVAILABLE, None, "kiosk_offline", target=name)
-    if (await io.get_state(cfg.active_flag)) == "on":
+    if cfg.active_flag and (await io.get_state(cfg.active_flag)) == "on":
         return _res(Status.UNAVAILABLE, None, "route_on_screen")
     key = "%s|%s" % (doc.get("id"), doc.get("updated"))
     if not await io.write_agenda(doc):
@@ -343,5 +343,5 @@ async def show_agenda(io: DisplayIO, cfg: DisplayConfig, doc: dict, target: Opti
         k, age = io.served_agenda()
         return p is not None and p.startswith(cfg.agenda_path) and k == key and age <= SERVED_MAX_AGE_S
     if await _until(io, up, cfg.verify_timeout_s):
-        return _res(Status.SUCCESS, "The agenda is on the kitchen screen.", "agenda_shown", side_effect=True)
+        return _res(Status.SUCCESS, "The agenda is on the screen.", "agenda_shown", side_effect=True)
     return _res(Status.UNVERIFIED, None, "agenda_unconfirmed", side_effect=True)

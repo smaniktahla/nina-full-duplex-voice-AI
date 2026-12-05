@@ -185,21 +185,23 @@ class CalHttp:
         return R()
 
 
-def run_calendar(monkeypatch, when, targets=True):
+def run_calendar(monkeypatch, when, targets=True, browser=None):
     popups = []
-    async def fake_popup(http, events, days, title, now): popups.append((events, days, title))
+    async def fake_popup(http, events, days, title, now, browser):
+        popups.append((events, days, title, browser))
     monkeypatch.setattr(tools, "KIOSK_TARGETS", {"kitchen": SENSOR} if targets else {}); monkeypatch.setattr(tools, "CALENDARS", ["calendar.test"])
     monkeypatch.setattr(tools, "_hdr", lambda: {}); monkeypatch.setattr(tools, "agenda_popup", fake_popup)
     h = CalHttp()
     async def go():
-        out = await tools.calendar(h, when); await asyncio.sleep(0); return out
+        out = await tools.calendar(h, when, browser=browser); await asyncio.sleep(0); return out
     return run(go()), popups, h
 
 
 def test_calendar_answer_is_unchanged_and_the_agenda_is_scheduled(monkeypatch):
     out, popups, h = run_calendar(monkeypatch, "tomorrow")
     assert "2:00 PM: Dentist" in out and "all day: Holiday" in out and "|| LOCATIONS" in out                      # the spoken payload, as before
-    (events, days, title), = popups
+    (events, days, title, browser), = popups
+    assert browser is None
     assert sorted(e.summary for e in events) == ["Dentist", "Holiday"]
     assert days == [dt.date.today() + dt.timedelta(days=1)] and dt.datetime.fromisoformat(h.params[0]["start"]).date() == days[0]
     assert dt.datetime.fromisoformat(h.params[0]["end"]) - dt.datetime.fromisoformat(h.params[0]["start"]) == dt.timedelta(days=1)
@@ -213,6 +215,13 @@ def test_calendar_windows_for_a_weekday_a_week_and_a_missing_display(monkeypatch
     assert any(day in out for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"))      # a multi-day answer names the weekday
     out, popups, h = run_calendar(monkeypatch, "today", targets=False)
     assert popups == [] and "Dentist" in out                                                                          # no display configured: no popup, same answer
+
+
+def test_calendar_uses_mapped_screen_without_primary_fallback(monkeypatch):
+    out, popups, _ = run_calendar(monkeypatch, "today", targets=False, browser="kiosk-a")
+    assert popups[0][3] == "kiosk-a" and "Dentist" in out
+    out, popups, _ = run_calendar(monkeypatch, "today", browser="")
+    assert popups == [] and "Dentist" in out
 
 
 def test_calendar_when_keywords():
