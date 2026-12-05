@@ -107,6 +107,22 @@ def _hdr():
     return {"Authorization": "Bearer " + _ha_token(), "Content-Type": "application/json"}
 
 
+async def dashboard_utterance(http, browser, text):
+    """Notify Dashboard Manager of a finished utterance on a configured screen."""
+    if not isinstance(browser, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", browser) or not text.strip():
+        return
+    try:
+        async with http.post(
+            HA_URL + "/api/events/dashboard_manager_voice_utterance",
+            headers=_hdr(),
+            json={"browser_id": browser, "text": text},
+            timeout=aiohttp.ClientTimeout(total=3),
+        ) as response:
+            response.raise_for_status()
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        print("Dashboard Manager event failed:", type(exc).__name__, flush=True)
+
+
 _home = {}
 HOME_LOG = os.path.expanduser("~/.local/share/needle_voice/home_requests.jsonl")
 VOICE_LEXICON = os.path.expanduser("~/.local/share/needle_voice/lexicon_voice.json")

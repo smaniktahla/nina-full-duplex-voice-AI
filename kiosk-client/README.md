@@ -23,3 +23,18 @@ three-tone alarm into the speaker stream until the server sends `active: false`.
 Say "Nina, stop the timer" or tap Dismiss timer on the kiosk countdown to stop it.
 Speech interruption does not dismiss the alarm. Volume and ducking still apply.
 Disconnect clears local playback; the server restores an undismissed alarm on reconnect.
+
+## Dashboard topics
+
+Set `screen` in the kiosk client config to the screen's exact Browser Mod ID.
+On the Nina server, include that ID in the existing `NINA_ROUTE_SCREENS` map.
+For example, `{"named":{"office":"office_kiosk"},"peers":{}}` recognizes
+`office_kiosk` from a service-token client. Browser voice clients can use a
+configured peer IP mapping.
+
+Nina forwards completed utterances from mapped screens to Home Assistant's
+`dashboard_manager_voice_utterance` event using its configured HA token. The
+Home Assistant REST event endpoint requires an administrator token. Dashboard Manager uses the event's
+`browser_id` and `text` to match topics and hold the dashboard in that browser.
+Install the corresponding Dashboard Manager update and configure topics like
+`weather, forecast` and `kuma, server uptime` in its dashboard settings.

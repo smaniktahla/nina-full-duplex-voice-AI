@@ -46,6 +46,7 @@ import vision  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
 import route_screen  # noqa: E402
+import auth  # noqa: E402
 import notes_tool                                              # noqa: E402
 from tools import ask_hermes, calendar, ha_say, hermes_key, weather, web_search          # noqa: E402
 
@@ -157,6 +158,7 @@ class Shared:
 class Session:
     def __init__(self, ws, sh: Shared, http: aiohttp.ClientSession):
         self.ws, self.sh, self.http = ws, sh, http
+        self.dashboard_browser = None
         self.loop = asyncio.get_running_loop()
         self.t0 = self.loop.time()
         self.stt = StreamingSTT(shared_model=sh.whisper, executor=sh.stt_pool, on_event=self.on_stt,
@@ -270,6 +272,8 @@ class Session:
         if kind == "speech_start":
             return
         if kind == "final":
+            if self.dashboard_browser and text.strip() and not self.notes.dictating():
+                asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
             self.utt_n = getattr(self, "utt_n", 0) + 1
             asyncio.ensure_future(self.send(t="stt", kind=kind, text=text, id=self.utt_n))
@@ -1204,7 +1208,9 @@ async def ws_handler(request):
     log("client connected", request.remote, request.headers.get("User-Agent", "")[:80])
     session = Session(ws, request.app["shared"], request.app["http"])
     session.display_peer = request.remote
-    session.display_screen = route_screen.declared_screen(request.headers)
+    user = auth.current_user(request)
+    session.display_screen = route_screen.declared_screen(request.headers) if user and user["role"] == "service" else None
+    session.dashboard_browser = route_screen.target(session.display_peer, screen=session.display_screen)
     tools_mod._timer_listeners.add(session.send)
     try:
         await session.run()
@@ -1256,7 +1262,6 @@ async def on_startup(app):
 
 
 def main():
-    import auth                                                    # local login for the admin/enrollment API (see auth.py)
     app = web.Application(client_max_size=20 * 1024 * 1024, middlewares=[auth.middleware])      # enrollment clips are uploaded as raw PCM
     app.on_startup.append(on_startup)
     app.router.add_get("/", index)
