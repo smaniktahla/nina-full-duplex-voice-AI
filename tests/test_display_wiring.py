@@ -319,7 +319,89 @@ def test_event_eta_asks_for_venue_or_which_event_instead_of_routing():
     assert "couldn't match" in run(tools.nav_request(None, request, cfg=cfg, events=[]))
     events = [make(start, "12 Example Road"), make(start + dt.timedelta(hours=2), "34 Example Road")]
     ambiguous = run(tools.nav_request(None, request, cfg=cfg, events=events))
-    assert "Which calendar event" in ambiguous and "2:00 PM" in ambiguous and "4:00 PM" in ambiguous
+    assert "What time does your event start?" in ambiguous and "2:00 PM" in ambiguous and "4:00 PM" in ambiguous
     assert cfg.store.get() is None
     out = run(tools.nav_request(None, "How long to drive to Example Birthday today at 4 PM?", cfg=cfg, events=events))
     assert out.startswith("[DONE] ") and cfg.store.get().destination_label == "Example Birthday"
+
+
+def test_event_eta_clarifies_start_time_then_uses_the_selected_address():
+    import datetime as dt
+    from needle_voice.calendar_ops import Event
+
+    now = dt.datetime.now().astimezone()
+    start = dt.datetime.combine(now.date(), dt.time(14), now.tzinfo)
+    events = [
+        Event("Example Birthday", start, start + dt.timedelta(hours=1), False, "12 Example Road"),
+        Event("Example Birthday", start + dt.timedelta(hours=2), start + dt.timedelta(hours=3), False, "34 Example Road"),
+    ]
+    trip = tools.EventTrip("How long to drive to Example Birthday?")
+    sent = []
+
+    async def directions(url, headers, body):
+        sent.append(body["destination"])
+        return 200, DETAIL
+
+    cfg = nav_cfg_fake(rs.RouteStore())
+    cfg.post_json = directions
+    assert "What time" in run(tools.nav_request(None, trip.request, cfg=cfg, events=events, trip=trip))
+    assert not sent and not trip.answer("show me the weather")
+    assert trip.answer("the 4 PM one")
+    assert run(tools.nav_request(None, trip.request, cfg=cfg, trip=trip)).startswith("[DONE]")
+    assert sent == [{"address": "34 Example Road"}]
+
+
+def test_venue_followup_uses_hosted_public_details_and_corroborated_address(monkeypatch):
+    request = "How long to drive to Example Birthday?"
+    trip = tools.EventTrip(request)
+    cfg = nav_cfg_fake(rs.RouteStore())
+    calls = []
+
+    async def search(http, query):
+        calls.append(("searxng", query))
+        return [{"title": "Example Library", "content": "20 Library Road, Example City. Open until 5 pm."}]
+
+    async def places(config, query):
+        assert query == "Example Library"
+        return [nav.Place("Example Library", "20 Library Road, Example City", 40, -73)]
+
+    async def directions(url, headers, body):
+        calls.append(("maps", body["destination"]))
+        return 200, DETAIL
+
+    monkeypatch.setattr(tools, "_searx_results", search)
+    monkeypatch.setattr(nav, "find_places", places)
+    cfg.post_json = directions
+    assert "venue or address" in run(tools.nav_request(None, request, cfg=cfg, events=[], trip=trip))
+    assert trip.answer("It's at Example Library")
+    assert run(tools.nav_request(object(), request, cfg=cfg, trip=trip)).startswith("[DONE]")
+    assert calls == [
+        ("searxng", '"Example Library" street address'),
+        ("maps", {"address": "20 Library Road, Example City"}),
+    ]
+    assert "Open until 5 pm" in run(tools.public_venue_search(object(), "What are Example Library's opening hours?"))
+    assert calls[-1] == ("searxng", '"Example Library" opening hours')
+    assert tools.public_venue_query("What's the phone number for my dentist?") is None
+    assert tools.public_venue_query("What's the phone number for Example Library?") == ("Example Library", "phone number")
+
+
+def test_unconfirmed_venue_asks_for_city_and_never_routes(monkeypatch):
+    calls = []
+
+    async def search(http, query):
+        calls.append(query)
+        return [{"title": "Another venue", "content": "120 Library Road"}]
+
+    async def places(config, query):
+        return [nav.Place("Example Library", "20 Library Road, Example City", 40, -73)]
+
+    monkeypatch.setattr(tools, "_searx_results", search)
+    monkeypatch.setattr(nav, "find_places", places)
+    trip = tools.EventTrip("How long to drive to Example Birthday?", field="venue")
+    assert trip.answer("At Example Library")
+    cfg = nav_cfg_fake(rs.RouteStore())
+    assert "What city or street address" in run(tools.nav_request(object(), trip.request, cfg=cfg, trip=trip))
+    assert cfg.store.get() is None
+    assert trip.answer("In Example City")
+    run(tools.nav_request(object(), trip.request, cfg=cfg, trip=trip))
+    assert calls == ['"Example Library" street address', '"Example Library" Example City street address']

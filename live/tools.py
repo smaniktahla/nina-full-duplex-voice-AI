@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import time
+from dataclasses import dataclass, field as dataclass_field
 
 import aiohttp
 
@@ -62,17 +63,58 @@ def _ddgs(q):
     return DDGS().text(q, max_results=5)
 
 
-async def web_search(http: aiohttp.ClientSession, q: str) -> str:
-    items, src = [], "searxng"
+async def _searx_results(http, query):
     try:
-        async with http.get(SEARX + "/search", params={"q": q}, timeout=aiohttp.ClientTimeout(total=5)) as r:
-            items = (await r.json()).get("results", [])
-    except Exception:
-        items = []
+        async with http.get(SEARX + "/search", params={"q": query}, timeout=aiohttp.ClientTimeout(total=5)) as r:
+            r.raise_for_status()
+            return (await r.json()).get("results") or []
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError, ValueError):
+        return []
+
+
+async def web_search(http: aiohttp.ClientSession, q: str) -> str:
+    items, src = await _searx_results(http, q), "searxng"
     if not items:
         src = "ddgs"
         items = await asyncio.get_running_loop().run_in_executor(None, _ddgs, q)
     return ("(web search via %s) " % src + _fmt(items)) if items else "(web search found nothing)"
+
+
+_PUBLIC_VENUE_QUERY = re.compile(
+    r"^(?:(?:what(?:'s| is| are)|find|look up|tell me)\s+)?(?:me\s+)?(?:the\s+)?"
+    r"(address|street address|business hours|opening hours|hours|phone number)\s+(?:for|of|at)\s+(.+?)"
+    r"|^what time does (.+?) (open|close)(?: today)?$"
+    r"|^what(?:'s| is| are) (.+?)['’]s (address|business hours|opening hours|hours|phone number)$", re.I,
+)
+
+
+def public_venue_query(text):
+    """Return the explicitly named venue and the public field being requested."""
+    match = _PUBLIC_VENUE_QUERY.fullmatch(text.strip().rstrip("?.!"))
+    if not match:
+        return None
+    if match[1]:
+        name, detail = match[2], match[1].lower()
+    elif match[3]:
+        name, detail = match[3], "business hours"
+    else:
+        name, detail = match[5], match[6].lower()
+    if re.match(r"^(?:my|our|his|her|their)\b|^(?:it|that|the venue)$", name, re.I) or re.search(
+        r"\b(?:birthday party|calendar event|my appointment)\b", name, re.I
+    ):
+        return None
+    return name, detail
+
+
+async def public_venue_search(http, text):
+    request = public_venue_query(text)
+    if request is None:
+        return "Which public venue should I look up, and do you need its address, hours, or phone number?"
+    venue, detail = request
+    results = await _searx_results(http, f'"{venue}" {detail}')
+    if not results:
+        return f"I couldn't verify the {detail} for {venue} through the hosted search."
+    return f"Public search results for {venue}'s {detail} via SearXNG. " + _fmt(results)
 
 
 HERMES_WRAP = ("You are being asked by a live voice assistant. Use your tools if needed, think it through, then reply in at most "
@@ -353,7 +395,86 @@ async def _calendar_events(http, start, end):
     return [x for part in await asyncio.gather(*[one(c) for c in cals]) for x in part]
 
 
-async def nav_request(http, text, cfg=None, events=None):
+@dataclass
+class EventTrip:
+    request: str
+    field: str = ""
+    candidates: list = dataclass_field(default_factory=list)
+    venue: str = ""
+
+    def answer(self, text):
+        """Consume only an answer to the field Nina just asked for."""
+        import datetime as dt
+        from needle_voice import agenda_ops, navigation_ops as nav
+
+        value = text.strip().rstrip(".?!")
+        if self.field == "venue":
+            city = re.fullmatch(r"(?:in|(?:the )?city is) (.+)", value, re.I)
+            if city and self.venue:
+                self.venue += ", " + city[1]
+                self.field = ""
+                return True
+            match = re.fullmatch(r"(?:(?:it(?:'s| is)|the (?:venue|address) is) +)?(?:at +)?(.+)", value, re.I)
+            if not match or not re.match(r"^(?:at|it's|it is|the (?:venue|address) is)\b|^\d+\s", value, re.I):
+                return False
+            self.venue = match[1]
+            self.field = ""
+            return True
+        if self.field == "day" and re.fullmatch(
+            r"(?:the |on )?(?:today|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?: one)?",
+            value, re.I,
+        ):
+            days, _ = agenda_ops.resolve_days(value, dt.datetime.now().astimezone())
+            matches = [e for e in self.candidates if e.start.date() in days]
+        elif self.field == "time" and re.fullmatch(r"(?:the |at )?(?:[0-9: ]+[ap]m|all day)(?: one)?", value, re.I):
+            when = re.sub(r"^(?:the |at )| one$", "", value, flags=re.I)
+            matches = [e for e in self.candidates if e.all_day] if when.lower() == "all day" else [
+                e for e in self.candidates if nav.match_eta_events(f"{e.summary} at {when}", [e])
+            ]
+        elif self.field == "calendar":
+            matches = [e for e in self.candidates if _calendar_name(e).casefold() == value.casefold()]
+        elif self.field == "location":
+            place = re.sub(r"^(?:the one |it is |it's )?at ", "", value, flags=re.I)
+            matches = [e for e in self.candidates if e.location.casefold() == place.casefold()]
+        elif self.field == "title":
+            matches = nav.match_eta_events(value, self.candidates)
+        else:
+            return False
+        if not matches:
+            return False
+        self.candidates = matches
+        self.field = ""
+        return True
+
+
+def _calendar_name(event):
+    return event.calendar.removeprefix("calendar.").replace("_", " ") or "an unnamed calendar"
+
+
+def _trip_question(events, trip):
+    from needle_voice import navigation_ops as nav
+
+    if len({e.summary.casefold() for e in events}) > 1:
+        field, values = "title", [e.summary for e in events]
+        question = "Which event title did you mean?"
+    elif len({e.start.date() for e in events}) > 1:
+        field, values = "day", [e.start.strftime("%A %B %-d") for e in events]
+        question = "Which day is the event?"
+    elif len({(e.all_day, e.start.time()) for e in events}) > 1:
+        field, values = "time", ["all day" if e.all_day else nav.clock(e.start) for e in events]
+        question = "What time does your event start?"
+    elif len({_calendar_name(e) for e in events}) > 1:
+        field, values = "calendar", [_calendar_name(e) for e in events]
+        question = "Which calendar is it on?"
+    else:
+        field, values = "location", [e.location or "no venue listed" for e in events]
+        question = "Which venue is the event at?"
+    if trip is not None:
+        trip.field, trip.candidates = field, events
+    return "[NOT DONE] " + question + " I found " + ", ".join(list(dict.fromkeys(values))[:3]) + "."
+
+
+async def nav_request(http, text, cfg=None, events=None, trip=None):
     """Spoken navigation request -> navigation_ops. Reply convention as ha_say. The ETA answer stores the route and may end with an offer to show it.
     A travel-time question can use the named event's venue. 'When should I leave (for X)' also needs the calendar: the event is picked here (navigation_ops.pick_event) and its location and start go in as context."""
     import datetime as dt
@@ -367,26 +488,27 @@ async def nav_request(http, text, cfg=None, events=None):
         days, _ = agenda_ops.resolve_days(text, now)
         start = dt.datetime.combine(days[0], dt.time.min, now.tzinfo)
         end = dt.datetime.combine(days[-1] + dt.timedelta(days=1), dt.time.min, now.tzinfo)
-        if events is None and http is not None:
+        if events is None and http is not None and not (trip and (trip.candidates or trip.venue)):
             try:
                 events = await asyncio.wait_for(_calendar_events(http, start, end), timeout=3)
             except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError):
                 events = []
-        matches = nav.match_eta_events(destination, [e for e in events or [] if e.start < end and e.end > start])
+        matches = (trip.candidates if trip and trip.candidates else
+                   nav.match_eta_events(destination, [e for e in events or [] if e.start < end and e.end > start]))
+        matches = list({(e.summary, e.start, e.all_day, e.location, e.calendar): e for e in matches}.values())
         if len(matches) > 1:
-            choices = ", ".join(
-                f"{e.summary} on {e.start.strftime('%A %B %-d')}" + ("" if e.all_day else f" at {nav.clock(e.start)}")
-                for e in sorted(matches, key=lambda e: e.start)[:3]
-            )
-            return "[NOT DONE] Which calendar event should I use? I found " + choices + "."
-        if matches:
-            event = matches[0]
-            venue = (event.location or "").strip()
-            if not venue or re.match(r"^(?:https?://|online$|virtual$)", venue, re.I):
+            return _trip_question(matches, trip)
+        event = matches[0] if matches else None
+        venue = trip.venue if trip and trip.venue else (event.location.strip() if event else "")
+        if venue and not re.match(r"^(?:https?://|online$|virtual$)", venue, re.I):
+            ctx = nav.NavContext(venue, event.start if event else None, event.summary if event else destination)
+        elif event or nav.calendar_eta(text):
+            if trip is not None:
+                trip.field, trip.candidates = "venue", matches
+            if event:
                 return f"[NOT DONE] {event.summary} doesn't have a street address or venue on the calendar. Where is it being held?"
-            ctx = nav.NavContext(venue, event.start, event.summary)
-        elif nav.calendar_eta(text):
             return "[NOT DONE] I couldn't match that event on your calendar for that day. What's the venue or address?"
+
     if intent == "leave":
         now = dt.datetime.now().astimezone()
         evs = events if events is not None else await _calendar_events(http, now - dt.timedelta(minutes=15), now + dt.timedelta(hours=nav.HORIZON_H))
@@ -395,6 +517,29 @@ async def nav_request(http, text, cfg=None, events=None):
             ctx = nav.NavContext(ev.location, ev.start, ev.summary)
         elif not (kind == "no_match" and destination):                    # a named PLACE with no matching event goes on to ask what time you need to be there
             return "[NOT DONE] " + why
+    if trip and trip.venue and http is not None and not re.match(r"^\d+\s", trip.venue):
+        trip.field = "venue"
+        if re.search(r"^(?:my|our|his|her|their|home)\b|[’']s (?:house|home|place|apartment)\b", trip.venue, re.I):
+            return "[NOT DONE] What's the street address for that location?"
+        name, _, locality = trip.venue.partition(",")
+        query = " ".join(part for part in (f'"{name.strip()}"', locality.strip(), "street address") if part)
+        public_matches = await _searx_results(http, query)
+        if not public_matches:
+            return "[NOT DONE] I couldn't verify that venue through the hosted search. What's its street address?"
+        # Search snippets can contain unrelated addresses. Keep only a Maps address
+        # corroborated by the public search before using it for this trip.
+        places = await nav.find_places(cfg, trip.venue) if cfg.home and cfg.api_key else []
+        snippets = " " + " ".join(re.sub(r"[^a-z0-9 ]", " ", _fmt(public_matches).lower()).split()) + " "
+        corroborated = []
+        for place in places or []:
+            street = place.address.split(",", 1)[0]
+            street_words = re.sub(r"[^a-z0-9 ]", " ", street.lower()).split()
+            if street_words and (" " + " ".join(street_words) + " ") in snippets:
+                corroborated.append(place.address)
+        if len(set(corroborated)) != 1:
+            return "[NOT DONE] I couldn't confirm a single address for that venue. What city or street address should I use?"
+        ctx.destination = corroborated[0]
+        trip.field = ""
     res = await nav.handle(text, ctx, cfg)
     if res.telemetry.get("offer"):
         _disp["offer_t"] = time.monotonic()
