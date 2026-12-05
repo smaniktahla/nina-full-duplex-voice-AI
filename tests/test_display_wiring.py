@@ -405,3 +405,12 @@ def test_unconfirmed_venue_asks_for_city_and_never_routes(monkeypatch):
     assert trip.answer("In Example City")
     run(tools.nav_request(object(), trip.request, cfg=cfg, trip=trip))
     assert calls == ['"Example Library" street address', '"Example Library" Example City street address']
+
+
+
+def test_first_direct_turn_does_not_require_a_model_prompt():
+    from duplex.loop import PromptPolicy
+
+    policy = PromptPolicy("append_state", "~", 600)
+    policy.record_direct(600, "How long to drive to the birthday party?")
+    assert policy.turns == [('[0.6s] "How long to drive to the birthday party?"', "~")]
