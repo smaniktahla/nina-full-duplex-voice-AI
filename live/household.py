@@ -39,6 +39,13 @@ DEFAULTS = {
     "phone_notify_service": "",                 # "mobile_app_<phone>": where 'send it to my phone' pushes directions (empty = off, the button is hidden)
     "routines": {},                             # spoken routines, see live/routines.py: {"morning": {"turn_on": [entity ids], "report": ["weather", "calendar"]}, "night": {"turn_off": [...]}}
     "schedule": {},                             # voice scheduling, see live/tools.py: {"calendars": {"alias": "calendar.x"}, "labels": {"calendar.x": "Salil's calendar"}, "speaker_calendars": {"speaker_id": "calendar.x"}}; empty = off
+    "frigate_url": "",                          # Frigate base URL (camera vision is off unless this and vision_url are set); env NINA_FRIGATE_URL
+    "vision_url": "",                           # local OpenAI-compatible vision model for camera questions; env NINA_FRIGATE_VISION_URL
+    "frigate_aliases": {},                      # spoken name -> Frigate camera name: {"driveway": "Driveway_Cam"}
+    "frigate_outdoor": [],                      # cameras used for "outside" questions
+    "frigate_hidden": [],                       # cameras Nina must never look at (bedrooms, bathrooms ...)
+    "frigate_journal_cameras": [],              # cameras whose detected events are described into the visual journal (empty = journal off)
+    "frigate_journal_labels": ["person", "dog", "car", "truck", "cat"],
     "timezone": "America/New_York",             # note dates/times are written in this zone
 }
 
