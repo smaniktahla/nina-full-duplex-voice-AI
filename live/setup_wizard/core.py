@@ -10,6 +10,7 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import household                                                     # noqa: E402  (DEFAULTS only; the file path is resolved per call)
+from . import home                                                   # noqa: E402
 
 ENV_SECRETS = {"HA_TOKEN": "Home Assistant long-lived access token", "HERMES_API_KEY": "Hermes API server key"}
 ENV_KEYS = dict(ENV_SECRETS)                                         # later phases add plain flags (TTS, WAKE, RESPONDER ...)
@@ -17,6 +18,7 @@ ENV_KEYS = dict(ENV_SECRETS)                                         # later pha
 # Phase 1 edits the connection keys only; the other household keys pass through untouched.
 URL_KEYS = ("ha_url", "searx_url", "hermes_url", "docmost_mcp_url")
 CONNECTION_KEYS = URL_KEYS + ("hermes_ssh_host", "wake_host", "wake_port", "timezone", "region", "notes_default_user")
+ALL_KEYS = CONNECTION_KEYS + home.HOME_KEYS
 ENV_LINE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 HOST_RE = re.compile(r"^[A-Za-z0-9._-]{1,253}$")
 ALIAS_RE = re.compile(r"^[A-Za-z0-9._@-]{0,64}$")
@@ -59,12 +61,12 @@ def parse_env(lines):
 def effective():
     """household.json values over DEFAULTS, for the keys the wizard edits."""
     cur = read_household()
-    return {k: cur.get(k, household.DEFAULTS[k]) for k in CONNECTION_KEYS}
+    return {k: cur.get(k, household.DEFAULTS[k]) for k in ALL_KEYS}
 
 
 def state():
     env = parse_env(read_env_lines())
-    return {"values": effective(), "defaults": {k: household.DEFAULTS[k] for k in CONNECTION_KEYS},
+    return {"values": effective(), "defaults": {k: household.DEFAULTS[k] for k in ALL_KEYS},
             "secrets": {k: {"label": v, "set": bool(env.get(k) or os.environ.get(k))} for k, v in ENV_SECRETS.items()},
             "household_exists": os.path.exists(household_path()), "env_exists": os.path.exists(env_path())}
 
@@ -80,7 +82,13 @@ def _url_ok(v):
 def validate(values):
     """Return (clean, errors). Unknown keys are errors; secrets must not appear here (they go in `env`)."""
     clean, errors = {}, {}
+    hv = {k: v for k, v in (values or {}).items() if k in home.HOME_KEYS}
+    hc, he = home.validate_home(hv)
+    clean.update(hc)
+    errors.update(he)
     for k, v in (values or {}).items():
+        if k in home.HOME_KEYS:
+            continue
         if k not in CONNECTION_KEYS:
             errors[k] = "unknown setting"
         elif k in URL_KEYS:
@@ -173,7 +181,7 @@ def plan(values, env):
     changes = []
     for k, v in clean.items():
         if cur.get(k, household.DEFAULTS[k]) != v or k not in cur and v != household.DEFAULTS[k]:
-            merged[k] = v
+            merged[k] = home.preserve(cur.get(k), v) if k in ("routines", "schedule") else v
             changes.append({"key": k, "from": cur.get(k, household.DEFAULTS[k]), "to": v})
     files, diff = {}, ""
     if merged != cur:

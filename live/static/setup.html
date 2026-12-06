@@ -13,12 +13,13 @@ input{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}button{font:inherit;border:1px solid var(--acc);background:var(--acc);color:#fff;font-weight:600;padding:9px 14px;border-radius:10px;cursor:pointer}
 button.ghost{background:transparent;color:var(--acc)}button:disabled{opacity:.5}.res{font-size:.9rem}.res.ok{color:var(--ok)}.res.bad{color:var(--bad)}
 small{color:var(--mut)}pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px;overflow:auto;font-size:.8rem;max-height:260px}
-.err{color:var(--bad);font-size:.85rem;min-height:1em}nav a{color:var(--acc)}
+.chk{display:flex;flex-wrap:wrap;gap:4px 14px}.chk label{display:flex;gap:6px;align-items:center;font-size:.85rem;color:var(--ink)}.chk input{width:auto}.map{display:grid;gap:6px}.map>button{justify-self:start}.map .r{display:grid;grid-template-columns:1fr 1fr auto;gap:6px}textarea{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%;min-height:70px}select{font:inherit;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);width:100%}.err{color:var(--bad);font-size:.85rem;min-height:1em}nav a{color:var(--acc)}
 </style></head><body><main>
 <nav><a href="/">&larr; back to Nina</a></nav>
 <h1>Nina setup</h1>
 <p class="lead">Connections first. Nothing is saved until you press <b>Review changes</b> and then <b>Save</b>. Settings live in private files on this machine, never in the repository; secrets are write-only here.</p>
 <div id="cards"></div>
+<div id="home"></div>
 <div class="card"><h2>Review and save</h2>
   <div class="row"><button id="rev">Review changes</button><button id="save" disabled>Save</button></div>
   <pre id="diff" hidden></pre><div id="out" class="res"></div>
@@ -37,7 +38,7 @@ const GROUPS=[
 let S=null;const inputs={},secrets={};
 async function api(path,body){const r=await fetch(path,body===undefined?{}:{method:"POST",headers:H,body:JSON.stringify(body)});
   if(r.status===401){location.href="/login";return {}}return {status:r.status,...await r.json()}}
-function collect(){const v={},e={};for(const k in inputs){v[k]=inputs[k].value}for(const k in secrets){if(secrets[k].value.trim())e[k]=secrets[k].value.trim()}return {values:v,env:e}}
+var collect=function(){const v={},e={};for(const k in inputs){v[k]=inputs[k].value}for(const k in secrets){if(secrets[k].value.trim())e[k]=secrets[k].value.trim()}return {values:v,env:e}};
 function mk(tag,txt,cls){const n=document.createElement(tag);if(txt)n.textContent=txt;if(cls)n.className=cls;return n}
 function build(){const root=$("cards");root.textContent="";
  for(const g of GROUPS){const c=mk("div",null,"card");c.appendChild(mk("h2",g.title));
@@ -56,6 +57,61 @@ $("rev").onclick=async()=>{const r=await api("/api/setup/preview",collect()),o=$
 $("save").onclick=async()=>{const r=await api("/api/setup/apply",collect()),o=$("out");$("save").disabled=true;
  if(!r.ok){o.className="res bad";o.textContent=Object.entries(r.errors||{}).map(([k,m])=>k+": "+m).join("; ")||"Save failed";return}
  o.className="res ok";o.textContent="Saved. Backups: "+(r.backups.length?r.backups.join(", "):"none (new files)")+". The voice server must be restarted to use the new settings (deploy/restart is a separate, deliberate step).";
- S=await api("/api/setup/state");build()};
-(async()=>{S=await api("/api/setup/state");build()})();
+ S=await api("/api/setup/state");build();buildHome()};
+
+// ---------------------------------------------------------------- Phase 2: Home Assistant things (pickers fed by /api/setup/discover)
+let discMsg="";const getters={};let D={calendars:[],weather:[],forecast_sensors:[],browser_paths:[],scripts:[],devices:[],phones:[]};
+const ids=a=>a.map(x=>typeof x==="string"?{id:x,name:x}:x);
+function withCur(list,cur){const have=new Set(list.map(x=>x.id));const extra=[].concat(cur||[]).filter(x=>x&&!have.has(x)).map(x=>({id:x,name:x+" (current)"}));return [...list,...extra]}
+function field(label){const l=mk("label",label);return l}
+function sel(list,cur,blank){const s=document.createElement("select");if(blank!==false)s.appendChild(new Option("(none)",""));for(const x of withCur(list,cur))s.appendChild(new Option(x.name===x.id?x.id:x.name+" - "+x.id,x.id));s.value=cur||"";return s}
+function checks(list,cur){const box=mk("div",null,"chk"),set=new Set(cur||[]);for(const x of withCur(list,cur)){const l=mk("label"),c=document.createElement("input");c.type="checkbox";c.value=x.id;c.checked=set.has(x.id);l.append(c,document.createTextNode(x.name===x.id?x.id:x.name));box.appendChild(l)}box.get=()=>[...box.querySelectorAll("input:checked")].map(i=>i.value);return box}
+function lines(cur){const t=document.createElement("textarea");t.value=(cur||[]).join("\n");t.get=()=>t.value.split("\n").map(x=>x.trim()).filter(Boolean);return t}
+function mapRows(cur,keyPh,valList,valPh){const box=mk("div",null,"map"),rows=mk("div",null,"map");box.appendChild(rows);
+ function add(k,v){const r=mk("div",null,"r"),a=document.createElement("input");a.placeholder=keyPh;a.value=k||"";
+  let b;if(valList){b=sel(valList,v,false);b.insertBefore(new Option("(choose)",""),b.firstChild);b.value=v||""}else{b=document.createElement("input");b.placeholder=valPh||"";b.value=v||""}
+  const x=mk("button","remove","ghost");x.type="button";x.onclick=()=>r.remove();r.append(a,b,x);r._a=a;r._b=b;rows.appendChild(r)}
+ for(const [k,v] of Object.entries(cur||{}))add(k,v);const plus=mk("button","+ add","ghost");plus.type="button";plus.onclick=()=>add("","");box.appendChild(plus);
+ box.get=()=>{const o={};for(const r of rows.children){const k=r._a.value.trim();if(k&&(r._b.value.trim()||!valList))o[k]=r._b.value.trim()}return o};return box}
+function card(title,hint){const c=mk("div",null,"card");c.appendChild(mk("h2",title));if(hint)c.appendChild(mk("small",hint));$("home").appendChild(c);return c}
+function put(c,label,el){const l=field(label);l.appendChild(el);c.appendChild(l);return el}
+function buildHome(){const V=S.values;$("home").textContent="";getters.__any=1;
+ let c=card("Home Assistant things","Pick what Nina may use. Press Discover after the Home Assistant URL and token above are right.");
+ const row=mk("div",null,"row"),db=mk("button","Discover from Home Assistant","ghost"),dr=mk("span",null,"res");db.type="button";row.append(db,dr);c.appendChild(row);if(discMsg){dr.className="res ok";dr.textContent=discMsg}
+ db.onclick=async()=>{dr.className="res";dr.textContent="asking Home Assistant...";const r=await api("/api/setup/discover",collect());
+  if(r.error){dr.className="res bad";dr.textContent=r.error;return}const {status,...d}=r;D=d;Object.assign(S.values,collect().values);discMsg="Found "+D.calendars.length+" calendars, "+D.scripts.length+" scripts, "+D.devices.length+" devices.";buildHome()};
+
+ c=card("Calendars and weather");
+ const cal=put(c,"Calendars Nina reads (none ticked = all except the excluded words below)",checks(D.calendars,V.calendars));getters.calendars=()=>cal.get();
+ const ex=put(c,"Exclude calendars whose id contains (one per line)",lines(V.calendar_exclude));getters.calendar_exclude=()=>ex.get();
+ const w=put(c,"Weather entity",sel(D.weather,V.weather_entity));getters.weather_entity=()=>w.value;
+ const f1=put(c,"Forecast sensor, today",sel(D.forecast_sensors,V.forecast_today_sensor));getters.forecast_today_sensor=()=>f1.value;
+ const f2=put(c,"Forecast sensor, tomorrow",sel(D.forecast_sensors,V.forecast_tomorrow_sensor));getters.forecast_tomorrow_sensor=()=>f2.value;
+ c=card("Voice scheduling","Alias = what people say ('put it on the family calendar'). Leave empty to keep scheduling off.");
+ const sc=V.schedule||{};
+ const sa=put(c,"Calendar aliases",mapRows(sc.calendars,"alias (e.g. family)",D.calendars));
+ const sl=put(c,"Spoken names for calendars (optional)",mapRows(sc.labels,"calendar.entity",null,"spoken name"));
+ const ss=put(c,"Which calendar each speaker uses (speaker id from enrollment)",mapRows(sc.speaker_calendars,"speaker id",D.calendars));
+ const sd=put(c,"Default calendar (alias)",Object.assign(document.createElement("input"),{value:sc.default_calendar||""}));
+ getters.schedule=()=>{const o={},a=sa.get();if(Object.keys(a).length)o.calendars=a;const l=sl.get();if(Object.keys(l).length)o.labels=l;const p=ss.get();if(Object.keys(p).length)o.speaker_calendars=p;if(sd.value.trim())o.default_calendar=sd.value.trim();return o};
+ c=card("Routines","'Good morning' / 'good night'. Use a Home Assistant script (edit devices there) or list devices here.");
+ const R=V.routines||{},rget={};
+ for(const n of ["morning","night"]){const r=R[n]||{};c.appendChild(mk("b",n));
+  const sx=put(c,"Script",sel(D.scripts,r.script));const on=put(c,"Turn on (entity ids, one per line; ignored if a script is chosen)",lines(r.turn_on));const off=put(c,"Turn off (one per line)",lines(r.turn_off));
+  const rep=put(c,"Then report",checks([{id:"weather",name:"weather"},{id:"calendar",name:"calendar"}],r.report));
+  rget[n]=()=>{const o={};if(sx.value)o.script=sx.value;else{if(on.get().length)o.turn_on=on.get();if(off.get().length)o.turn_off=off.get()}if(rep.get().length)o.report=rep.get();return o}}
+ getters.routines=()=>{const o={};for(const n in rget){const v=rget[n]();if(Object.keys(v).length)o[n]=v}return o};
+ c=card("Kitchen and kiosk displays");
+ const kt=put(c,"Displays Nina may show routes on (name -> browser path sensor)",mapRows(V.kiosk_targets,"display name",D.browser_paths));getters.kiosk_targets=()=>kt.get();
+ const ah=put(c,"Seconds the agenda stays up after a calendar answer",Object.assign(document.createElement("input"),{type:"number",value:V.agenda_hold_s,min:5,max:600}));getters.agenda_hold_s=()=>ah.value;
+ c=card("Places and phone");
+ const pl=put(c,"Frequent destinations (name -> text to search; blank = use the name)",mapRows(V.places,"name",null,"search text"));getters.places=()=>pl.get();
+ const ph=put(c,"Phone for 'send it to my phone'",sel(D.phones.map(p=>({id:p,name:p})),V.phone_notify_service));getters.phone_notify_service=()=>ph.value;
+ const vo=put(c,"Extra words and names the speech recogniser should expect (one per line)",lines(V.stt_vocabulary));getters.stt_vocabulary=()=>vo.get();
+ c=card("Advanced");
+ const dp=put(c,"DocMost parent page id for conversation notes",Object.assign(document.createElement("input"),{value:V.docmost_parent_id||""}));getters.docmost_parent_id=()=>dp.value;
+ const lx=put(c,"Needle lexicon (ssh-alias:/path/lexicon.json)",Object.assign(document.createElement("input"),{value:V.ha_lexicon_ssh||""}));getters.ha_lexicon_ssh=()=>lx.value}
+const _collect=collect;
+collect=function(){const r=_collect();for(const k in getters){if(k!=="__any")r.values[k]=getters[k]()}return r};
+(async()=>{S=await api("/api/setup/state");build();buildHome()})();
 </script></main></body></html>

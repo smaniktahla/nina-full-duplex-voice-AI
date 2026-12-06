@@ -103,3 +103,76 @@ def test_routes_admin_only_and_roundtrip():
             r = await c.post("/api/setup/probe", json={"probe": "wake", "values": {"wake_host": "127.0.0.1", "wake_port": 1}}, headers=H)
             assert (await r.json())["ok"] is False
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- phase 2: home keys and discovery
+from setup_wizard import discover, home                                         # noqa: E402
+
+
+def test_home_validation_accepts_real_shapes_and_rejects_bad():
+    ok = {"calendars": ["calendar.a", "calendar.b"], "weather_entity": "weather.home", "forecast_today_sensor": "sensor.x_today_forecast",
+          "kiosk_targets": {"kitchen": "sensor.k_browser_path"}, "agenda_hold_s": "90", "phone_notify_service": "mobile_app_pixel",
+          "places": {"Beer Garden": "Beer Garden, Town"}, "stt_vocabulary": ["Nina", "Takoda"],
+          "routines": {"morning": {"script": "script.good_morning", "report": ["weather", "calendar"]}, "night": {"turn_off": ["light.a", "media_player.tv"]}},
+          "schedule": {"calendars": {"Family": "calendar.fam"}, "labels": {"calendar.fam": "the family calendar"}, "speaker_calendars": {"amy": "calendar.a"}, "default_calendar": "family"}}
+    c, e = core.validate(ok)
+    assert not e and c["agenda_hold_s"] == 90 and c["schedule"]["calendars"] == {"family": "calendar.fam"}
+    bad = {"calendars": ["light.x"], "weather_entity": "sensor.x", "agenda_hold_s": 1, "phone_notify_service": "notify.all",
+           "routines": {"lunch": {}}, "schedule": {"default_calendar": "nope"}, "kiosk_targets": {"k": "light.x"}}
+    _, e = core.validate(bad)
+    assert set(e) == set(bad)
+    _, e = core.validate({"routines": {"morning": {"script": "script.a", "turn_on": ["light.a"]}}})
+    assert "routines" in e                                                       # script XOR device lists
+    _, e = core.validate({"routines": {"morning": {"turn_on": ["lock.front_door"]}}})
+    assert "routines" in e                                                       # only light/switch/media_player may be switched by a routine
+
+
+def test_apply_home_keys_preserves_hand_edited_extras():
+    reset()
+    json.dump({"routines": {"morning": {"script": "script.old", "custom_flag": True}}, "schedule": {"calendars": {"a": "calendar.a"}, "future_field": 1}},
+              open(core.household_path(), "w"))
+    r = core.apply({"routines": {"morning": {"script": "script.new"}}, "schedule": {"calendars": {"b": "calendar.b"}}}, {})
+    assert r["ok"]
+    h = json.load(open(core.household_path()))
+    assert h["routines"]["morning"] == {"script": "script.new", "custom_flag": True}
+    assert h["schedule"] == {"calendars": {"b": "calendar.b"}, "future_field": 1}
+
+
+def test_round_trip_of_unchanged_values_is_not_a_change():
+    reset()
+    core.apply({"calendars": ["calendar.a"], "routines": {"night": {"turn_off": ["light.a"]}}}, {})
+    p = core.plan(core.effective(), {})
+    assert not p["errors"] and not p["changes"]
+
+
+def test_discover_summarize_returns_ids_and_names_only():
+    states = [{"entity_id": "calendar.fam", "state": "on", "attributes": {"friendly_name": "Family", "message": "private event title"}},
+              {"entity_id": "weather.home", "attributes": {}}, {"entity_id": "sensor.nws_today_forecast", "attributes": {}},
+              {"entity_id": "sensor.kitchen_browser_path", "attributes": {}}, {"entity_id": "script.good_morning", "attributes": {}},
+              {"entity_id": "light.lamp", "attributes": {"friendly_name": "Lamp"}}, {"entity_id": "lock.front", "attributes": {}}]
+    services = [{"domain": "notify", "services": {"mobile_app_pixel": {}, "notify": {}}}]
+    d = discover.summarize(states, services)
+    assert d["calendars"] == [{"id": "calendar.fam", "name": "Family"}] and d["phones"] == ["mobile_app_pixel"]
+    assert [x["id"] for x in d["devices"]] == ["light.lamp"] and d["browser_paths"][0]["id"] == "sensor.kitchen_browser_path"
+    assert "private event title" not in json.dumps(d)
+
+
+def test_discover_route_against_fake_ha():
+    reset()
+    async def go():
+        ha = web.Application()
+        async def states(r):
+            return web.json_response([{"entity_id": "calendar.fam", "attributes": {"friendly_name": "Family"}}]) if r.headers.get("Authorization") == "Bearer good" else web.Response(status=401)
+        async def services(r): return web.json_response([])
+        ha.router.add_get("/api/states", states)
+        ha.router.add_get("/api/services", services)
+        async with TestClient(TestServer(ha)) as hac, TestClient(TestServer(_app())) as c:
+            await _login_as(c, "amy", "admin")
+            url = str(hac.make_url("")).rstrip("/")
+            r = await c.post("/api/setup/discover", json={"values": {"ha_url": url}, "env": {"HA_TOKEN": "good"}}, headers=H)
+            assert r.status == 200 and (await r.json())["calendars"][0]["id"] == "calendar.fam"
+            r = await c.post("/api/setup/discover", json={"values": {"ha_url": url}, "env": {"HA_TOKEN": "bad"}}, headers=H)
+            assert r.status == 502 and "401" in (await r.json())["error"]
+            r = await c.post("/api/setup/discover", json={"values": {"ha_url": url}, "env": {}}, headers=H)
+            assert r.status == 400
+    asyncio.run(go())
