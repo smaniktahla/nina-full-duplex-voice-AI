@@ -768,6 +768,10 @@ class Session:
                 self.user_buf = ""
                 self.sess.add_turn("user", self.last_final or argument)
                 self.start_tool(kind, argument)
+                if kind == "frigate" and frigate_vision.choose_tool(argument)["tool"] != "analyze_camera_image":   # clip/history lookups take 10-20 s: say so (as weather and calendar do); a snapshot answers in ~2 s
+                    self.speak("Let me look.", final=True)
+                    self.set_state("SPEAKING")
+                    await self.send(t="assistant", text="Let me look.")
             return
         if self.dashboard_task and self.user_buf and not self.stt.in_utt:
             if not self.dashboard_task.done():
