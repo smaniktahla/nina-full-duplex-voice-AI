@@ -7,6 +7,7 @@ Searchable with SQLite FTS5. Everything is local; the database is mode 0600 unde
 
     python visual_journal.py run            # the service loop (nina-journal.service)
     python visual_journal.py poll           # one pass
+    python visual_journal.py backfill 24    # one-time: describe the last 24 hours of detected events
     python visual_journal.py search "dog backyard" [--hours 24]
 """
 import datetime as dt
@@ -106,12 +107,12 @@ def describe(e):
     return re.sub(r"\s+", " ", text).strip()[:300]
 
 
-def poll(db):
+def poll(db, since=None):
     cams = [c for c in household.get("frigate_journal_cameras")]
     if not cams or not fv.enabled():
         return 0
     labels = set(household.get("frigate_journal_labels"))
-    cursor = float(_meta(db, "cursor", time.time() - 3600))
+    cursor = since if since is not None else float(_meta(db, "cursor", time.time() - 3600))
     done_hour = db.execute("SELECT COUNT(*) FROM entries WHERE described_at >= ?", (time.time() - 3600,)).fetchone()[0]
     added = 0
     try:
@@ -181,6 +182,13 @@ def main(argv):
             time.sleep(POLL_S)
     if cmd == "poll":
         print("added", poll(db)); return 0
+    if cmd == "backfill":                                          # one-time: describe the detected events of the last N hours (default 24), same rate limits
+        hrs, total = int(argv[1]) if len(argv) > 1 else 24, 0
+        for _ in range(200):
+            n = poll(db, since=time.time() - hrs * 3600); total += n
+            if not n: break
+            time.sleep(2)
+        print("backfilled", total); return 0
     if cmd == "search":
         hrs = int(argv[argv.index("--hours") + 1]) if "--hours" in argv else 24 * 30
         q = " ".join(a for a in argv[1:] if not a.startswith("--") and not a.isdigit())
