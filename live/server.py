@@ -45,13 +45,14 @@ import tools as tools_mod                                                       
 import vision  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
+import frigate_vision  # noqa: E402
 import route_screen  # noqa: E402
 import auth  # noqa: E402
 import notes_tool                                              # noqa: E402
 from tools import ask_hermes, calendar, ha_say, hermes_key, weather, web_search          # noqa: E402
 
 CFG = dict(
-    llama="http://localhost:8080", tick_ms=600, sentinel="~", gate_lo=0.3, gate_hi=0.95,
+    llama=os.environ.get("NINA_LLAMA_URL", "http://localhost:8080"), tick_ms=600, sentinel="~", gate_lo=0.3, gate_hi=0.95,
     stt_model=os.environ.get("STT_MODEL", "base.en"), voice=os.path.join(HERE, "voices", "en_US-lessac-medium.onnx"),
     port=int(os.environ.get("PORT", "8443")), temp=0.2,
 )
@@ -229,6 +230,8 @@ class Session:
             return "sighting", intent
         if vision.requested(text):
             return "vision", text
+        if frigate_vision.intent(text):
+            return "frigate", text
         return None
 
     def reset_conv(self):
@@ -535,6 +538,7 @@ class Session:
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
                              vision.describe(self.http) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
+                             asyncio.to_thread(frigate_vision.answer, g) if k == "frigate" else
                              self.schedule_turn(g) if k == "schedule" else
                              ask_hermes(self.http, self.compose(j)))
             except asyncio.CancelledError:
@@ -546,7 +550,7 @@ class Session:
             j["res"], j["done"] = res, True
             self.sess.finish_task(j["id"])
             dt = (self.now() - j["t0"]) / 1000
-            log("TOOL #%d %s done in %.1fs (rev %d) req=%s: %s" % (j["id"], j["kind"], dt, rev, (tools_mod._home.get("last_rid") if j["kind"] == "ha" else "-"), ("[scene description]" if j["kind"] == "vision" else res[:160])))
+            log("TOOL #%d %s done in %.1fs (rev %d) req=%s: %s" % (j["id"], j["kind"], dt, rev, (tools_mod._home.get("last_rid") if j["kind"] == "ha" else "-"), ("[scene description]" if j["kind"] in ("vision", "frigate") else res[:160])))
             if j["kind"] in ("dashboard_weather", "calendar_eta") and gen != self.gen:
                 j["told"] = True
                 self.sess.task_told(j["id"])

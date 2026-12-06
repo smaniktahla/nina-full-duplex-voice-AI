@@ -1,0 +1,19 @@
+# Visual event journal for Nina (user service). Install: cp to ~/.config/systemd/user/, then
+#   systemctl --user daemon-reload && systemctl --user enable --now nina-journal.service
+# Reads ~/.config/nina/env and household.json; does nothing unless frigate_journal_cameras is set. Safe to stop at any time.
+[Unit]
+Description=Nina visual event journal (describes Frigate-detected events, not continuous video)
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/nina/env
+ExecStart=%h/venvs/duplex-live/bin/python %h/nina-current/live/visual_journal.py run
+Restart=on-failure
+RestartSec=30
+Nice=10
+StandardOutput=append:%h/.local/share/nina/journal.log
+StandardError=append:%h/.local/share/nina/journal.log
+
+[Install]
+WantedBy=default.target
