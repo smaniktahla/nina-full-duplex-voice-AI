@@ -25,7 +25,10 @@ import tempfile
 import threading
 import time
 
-import requests
+import http.client
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import household
 
@@ -34,6 +37,34 @@ MODEL_TIMEOUT = 90         # one vision request; Nina keeps talking while it run
 BREAKER_FAILS, BREAKER_SECS = 3, 60
 _slots = threading.BoundedSemaphore(2)      # at most two vision requests at once
 _breaker = {"fails": 0, "until": 0.0}
+
+
+class HTTPStatusError(Exception):
+    def __init__(self, status):
+        super().__init__(f"HTTP {status}"); self.status = status
+
+
+class _Resp:
+    def __init__(self, status, content):
+        self.status_code, self.content = status, content
+
+    def json(self):
+        return json.loads(self.content)
+
+
+def _http(method, url, params=None, body=None, timeout=SNAP_TIMEOUT):
+    """Stdlib HTTP (no third-party dependency): returns a response for any status, raises ConnectionError when the host cannot be reached."""
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data, {"Content-Type": "application/json"} if data else {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return _Resp(r.status, r.read())
+    except urllib.error.HTTPError as e:
+        return _Resp(e.code, e.read())
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        raise ConnectionError(str(e)) from None
 
 
 class VisionUnavailable(Exception):
@@ -60,12 +91,13 @@ SYSTEM = ("You are Nina, answering from home camera images. Rules: report only w
 # ------------------------------------------------------------------ Frigate access
 def _get(path, timeout=SNAP_TIMEOUT, **params):
     try:
-        r = requests.get(frigate_url() + path, params=params or None, timeout=timeout)
-    except requests.RequestException:
+        r = _http("GET", frigate_url() + path, params=params or None, timeout=timeout)
+    except ConnectionError:
         raise VisionUnavailable("I can't reach the camera system right now.") from None
     if r.status_code >= 500:
         raise VisionUnavailable("The camera system isn't answering right now.")
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise HTTPStatusError(r.status_code)
     return r
 
 
@@ -195,13 +227,14 @@ def ask_model(content, max_tokens=300, thinking="off", system=SYSTEM, timeout=MO
     t0 = time.perf_counter()
     with _slots:
         try:
-            r = requests.post(endpoint() + "/v1/chat/completions", json=body, timeout=timeout)
-            r.raise_for_status()
+            r = _http("POST", endpoint() + "/v1/chat/completions", body=body, timeout=timeout)
+            if r.status_code != 200:
+                raise HTTPStatusError(r.status_code)
             j = r.json()
             text = (j["choices"][0]["message"].get("content") or "").strip()
             if not text:
                 raise ValueError("empty answer")
-        except (requests.RequestException, ValueError, KeyError, IndexError):
+        except (ConnectionError, HTTPStatusError, ValueError, KeyError, IndexError):
             _breaker["fails"] += 1
             if _breaker["fails"] >= BREAKER_FAILS:
                 _breaker.update(until=time.time() + BREAKER_SECS, fails=0)
@@ -242,7 +275,7 @@ def query_camera_history(camera, time_range, question, max_events=6, frames_per_
             e_end = min(e["end_time"] or e["start_time"] + 10, e["start_time"] + 60)
             try:
                 shots = sample_frames(get_recording(cam, e["start_time"], e_end), frames_per_event)
-            except (VisionUnavailable, requests.HTTPError):    # Frigate can list a clip whose recording segments are gone
+            except (VisionUnavailable, HTTPStatusError):    # Frigate can list a clip whose recording segments are gone
                 parts.append({"type": "text", "text": f"Event at {_clock(e['start_time'])} ({e['label']}): no recording available."})
                 continue
             parts.append({"type": "text", "text": f"Event starting {_clock(e['start_time'])} ({e['label']}):"})
@@ -254,7 +287,7 @@ def query_camera_history(camera, time_range, question, max_events=6, frames_per_
             ts = start + (i + 0.5) * (end - start) / 8
             try:
                 jpeg = _get(f"/api/{cam}/recordings/{ts:.0f}/snapshot.jpg", height=360).content
-            except (VisionUnavailable, requests.HTTPError):
+            except (VisionUnavailable, HTTPStatusError):
                 continue
             parts += [{"type": "text", "text": f"Spot check {_clock(ts)}:"}, image_part(jpeg)]
         if len(parts) == 1:
@@ -376,7 +409,7 @@ def analyze_latest_event(camera, time_range, question, labels=None):
     length = (e["end_time"] or e["start_time"] + 10) - e["start_time"] + 4
     try:
         mp4 = get_event_clip(e["id"])
-    except (VisionUnavailable, requests.HTTPError):
+    except (VisionUnavailable, HTTPStatusError):
         return query_camera_history(camera, time_range, question, labels=labels)
     mode = "native" if length <= NATIVE_MAX_S else "frames"
     parts, _ = video_content(mp4, mode=mode, frames=12, max_s=NATIVE_MAX_S + 20)

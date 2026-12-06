@@ -116,10 +116,9 @@ class Degradation(unittest.TestCase):
             fv.analyze_camera_image = orig
 
     def test_breaker_fails_fast_after_repeated_model_failures(self):
-        import requests
         calls = []
-        orig = requests.post
-        requests.post = lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(requests.ConnectionError())
+        orig = fv._http
+        fv._http = lambda *a, **k: calls.append(1) or (_ for _ in ()).throw(ConnectionError("down"))
         try:
             for _ in range(fv.BREAKER_FAILS):
                 with self.assertRaises(fv.VisionUnavailable):
@@ -129,7 +128,7 @@ class Degradation(unittest.TestCase):
                 fv.ask_model([{"type": "text", "text": "x"}])
             self.assertEqual(len(calls), n)            # no further request while the breaker is open
         finally:
-            requests.post = orig; fv._breaker.update(fails=0, until=0.0)
+            fv._http = orig; fv._breaker.update(fails=0, until=0.0)
 
 
 class Journal(unittest.TestCase):

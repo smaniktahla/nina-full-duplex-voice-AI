@@ -16,8 +16,6 @@ import sqlite3
 import sys
 import time
 
-import requests
-
 import frigate_vision as fv
 import household
 
@@ -93,9 +91,9 @@ def count(db, since, camera=None, label=None):
 # ------------------------------------------------------------------ writing the journal
 def model_has_idle_slot():
     try:
-        slots = requests.get(fv.endpoint() + "/slots", timeout=5).json()
+        slots = fv._http("GET", fv.endpoint() + "/slots", timeout=5).json()
         return any(not s.get("is_processing") for s in slots)
-    except (requests.RequestException, ValueError):
+    except (ConnectionError, ValueError):
         return False
 
 
@@ -136,7 +134,7 @@ def poll(db):
                     return added
                 try:
                     desc = describe(e)
-                except (fv.VisionUnavailable, requests.RequestException, OSError, ValueError):
+                except (fv.VisionUnavailable, fv.HTTPStatusError, ConnectionError, OSError, ValueError):
                     return added                                    # camera system or model is down: try again next cycle
                 if desc and "nothing clear" not in desc.lower():
                     added += add_entry(db, e, desc)
