@@ -401,22 +401,30 @@ def answer(question):
 
 
 def analyze_latest_event(camera, time_range, question, labels=None):
-    """Newest matching event in the window; native video when the clip is short, ordered frames otherwise; falls back to history spot checks."""
-    ev = [e for e in find_camera_events(camera, *time_range) if e["has_clip"] and (not labels or e["label"] in labels)]
+    """Newest matching event in the window. Only the START of a long event is fetched (a parked car is one 'event' for hours): native video when the
+    event is short, otherwise 12 ordered frames over its first minute; falls back to history spot checks."""
+    cam = _camera(camera)
+    ev = [e for e in find_camera_events(cam, *time_range) if e["has_clip"] and (not labels or e["label"] in labels)]
     if not ev:
-        return query_camera_history(camera, time_range, question, labels=labels)
+        return query_camera_history(cam, time_range, question, labels=labels)
     e = ev[-1]
-    length = (e["end_time"] or e["start_time"] + 10) - e["start_time"] + 4
+    dur = (e["end_time"] or time.time()) - e["start_time"]
+    t0 = time.perf_counter()
     try:
-        mp4 = get_event_clip(e["id"])
+        mp4 = get_recording(cam, e["start_time"] - 2, e["start_time"] + min(dur, FRAMES_WINDOW_S) + 2)
     except (VisionUnavailable, HTTPStatusError):
-        return query_camera_history(camera, time_range, question, labels=labels)
-    mode = "native" if length <= NATIVE_MAX_S else "frames"
+        return query_camera_history(cam, time_range, question, labels=labels)
+    mode = "native" if dur + 4 <= NATIVE_MAX_S else "frames"
     parts, _ = video_content(mp4, mode=mode, frames=12, max_s=NATIVE_MAX_S + 20)
-    return ask_model([{"type": "text", "text": f"Recorded clip of one {e['label']} detection starting {_clock(e['start_time'])}, in time order."}, *parts,
-                      {"type": "text", "text": question}], max_tokens=350, thinking="low")[0]
+    t1 = time.perf_counter()
+    out = ask_model([{"type": "text", "text": f"Recorded clip of one {e['label']} detection starting {_clock(e['start_time'])}"
+                                              + (f" (it lasted {int(dur // 60)} minutes; this is its first minute)" if dur > FRAMES_WINDOW_S else "") + ", in time order."}, *parts,
+                     {"type": "text", "text": question}], max_tokens=350, thinking="low")[0]
+    print(f"frigate_vision: event {mode} dur={dur:.0f}s fetch+decode={t1 - t0:.1f}s model={time.perf_counter() - t1:.1f}s", file=sys.stderr, flush=True)
+    return out
 
 
+FRAMES_WINDOW_S = 60
 NATIVE_MAX_S = 45
 
 
