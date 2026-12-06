@@ -41,7 +41,8 @@ class Routing(unittest.TestCase):
     def test_claims_camera_questions(self):
         for q in ("Nina, what's happening in the driveway?", "Has Rex been outside in the last hour?", "Did someone leave a package at the porch?",
                   "What happened before the driveway motion alert?", "Is the garage door open?", "What happened in the rear dome this afternoon?",
-                  "Summarize the recent porch events.", "When was the last time a dog was outside?", "How many times did a car pull in today?"):
+                  "Summarize the recent porch events.", "When was the last time a dog was outside?", "How many times did a car pull in today?",
+                  "Has a dog been outside in the last hour?", "Have any cars pulled into the driveway today?", "Did anyone come to the porch today?"):
             self.assertTrue(fv.intent(q), q)
 
     def test_leaves_other_requests_alone(self):
@@ -85,6 +86,10 @@ class ToolChoice(unittest.TestCase):
     def test_summaries_and_animals_use_history(self):
         self.assertEqual(self.pick("summarize the recent porch events"), "query_camera_history")
         self.assertEqual(fv.choose_tool("has Rex been outside in the last hour", self.NOW)["cameras"], fv.outdoor())
+
+    def test_cars_and_animals_default_to_outdoor_cameras(self):
+        self.assertEqual(fv.choose_tool("when was the last time a car came by", self.NOW)["cameras"], fv.outdoor())
+        self.assertEqual(fv.choose_tool("has a dog been out in the last hour", self.NOW)["cameras"], fv.outdoor())
 
     def test_unknown_place_asks(self):
         self.assertEqual(self.pick("what happened earlier"), "ask_which_camera")

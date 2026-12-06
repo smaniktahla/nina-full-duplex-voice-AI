@@ -15,6 +15,7 @@ Every public function that answers a question returns speakable text and never r
 CLI:  python frigate_vision.py list_cameras | ask "what's happening in the driveway?"
 """
 import base64
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -271,11 +272,16 @@ def query_camera_history(camera, time_range, question, max_events=6, frames_per_
         picked = events[-max_events:]
         parts.append({"type": "text", "text": f"The {spoken} camera logged {len(events)} detection events between {_clock(start)} and {_clock(end)}; the latest "
                                               f"{len(picked)} follow in time order. Frigate only tracks certain kinds of objects, so other things may have happened unrecorded as events."})
-        for e in picked:
+        def grab(e):
             e_end = min(e["end_time"] or e["start_time"] + 10, e["start_time"] + 60)
             try:
-                shots = sample_frames(get_recording(cam, e["start_time"], e_end), frames_per_event)
+                return sample_frames(get_recording(cam, e["start_time"], e_end), frames_per_event)
             except (VisionUnavailable, HTTPStatusError):    # Frigate can list a clip whose recording segments are gone
+                return None
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:      # decode the events side by side, not one after another
+            fetched = list(pool.map(grab, picked))
+        for e, shots in zip(picked, fetched):
+            if shots is None:
                 parts.append({"type": "text", "text": f"Event at {_clock(e['start_time'])} ({e['label']}): no recording available."})
                 continue
             parts.append({"type": "text", "text": f"Event starting {_clock(e['start_time'])} ({e['label']}):"})
@@ -342,7 +348,8 @@ def choose_tool(question, now=None):
     snapshot  : a present-tense question ("what's happening", "is the door open") -> one live frame
     event     : order/motion over time ("before the alert", "did someone leave a package") -> the newest event clip (native video if short, else frames)
     history   : a summary or a stretch of time -> a few frames from each event (or spot checks of the recording when nothing was detected)"""
-    cams = cameras_in(question) or (outdoor() if re.search(r"\b(outside|outdoors?|out front|out back)\b", question.lower()) else [])
+    outdoorish = re.search(r"\b(outside|outdoors?|out front|out back)\b", question.lower()) or set(labels_in(question)) & {"dog", "car", "truck", "cat"}
+    cams = cameras_in(question) or (outdoor() if outdoorish else [])        # cars and animals are outdoor questions even when no camera is named
     rng = parse_range(question, now)
     if not cams:
         return {"tool": "ask_which_camera", "cameras": [], "range": rng}
@@ -362,7 +369,7 @@ def intent(text):
     if re.match(r"(turn|switch|open|close|set|lock|unlock|start|stop|play|add|remind)\b", t):
         return ""
     asks = re.search(r"\b(what s|what's|what is|what happened|what did|is the .*(door|gate|car|light|garage)|is (there|anyone|anybody|someone)|are there|did (someone|anyone|somebody|a|the|any)|"
-                     r"has \w+ been|have (any|the)|summari[sz]e|any (package|visitor|one|car|dog)|who s at|who's at|show me|can you see|look at)\b", t)
+                     r"(has|have) (a |an |the |any |some )?\w+ (been|come|came|stopped|pulled|parked|visited)|have (any|the)|summari[sz]e|any (package|visitor|one|car|dog)|who s at|who's at|show me|can you see|look at)\b", t)
     place = cameras_in(t) or re.search(r"\b(outside|outdoors?)\b", t)
     if (asks or JOURNAL.search(t)) and (place or (JOURNAL.search(t) and labels_in(t))) and not re.search(r"\b(weather|temperature|calendar|timer|forecast|alarm|appointment|meeting)\b", t):
         return text
