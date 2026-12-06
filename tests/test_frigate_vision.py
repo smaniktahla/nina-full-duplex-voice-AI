@@ -131,6 +131,26 @@ class Degradation(unittest.TestCase):
             fv._http = orig; fv._breaker.update(fails=0, until=0.0)
 
 
+class LongEvents(unittest.TestCase):
+    """A parked car is one event for hours: only its first minute may be fetched."""
+    def setUp(self):
+        setup_module_env(); fv._breaker.update(fails=0, until=0.0)
+
+    def test_only_the_start_of_a_long_event_is_fetched(self):
+        now = time.time(); seen = {}
+        ev = {"id": "x", "camera": "Driveway_Cam", "label": "car", "start_time": now - 7200, "end_time": now - 60, "has_clip": True, "zones": []}
+        o = (fv.find_camera_events, fv.get_recording, fv.video_content, fv.ask_model)
+        fv.find_camera_events = lambda *a, **k: [ev]
+        fv.get_recording = lambda cam, a, b: seen.update(span=b - a) or b"mp4"
+        fv.video_content = lambda mp4, mode="native", frames=12, max_s=None: (seen.update(mode=mode) or [], 0)
+        fv.ask_model = lambda *a, **k: ("a car is parked", {})
+        try:
+            self.assertEqual(fv.analyze_latest_event("Driveway_Cam", (now - 86400, now), "what happened before the alert", ["car"]), "a car is parked")
+        finally:
+            fv.find_camera_events, fv.get_recording, fv.video_content, fv.ask_model = o
+        self.assertLessEqual(seen["span"], fv.FRAMES_WINDOW_S + 4); self.assertEqual(seen["mode"], "frames")
+
+
 class Journal(unittest.TestCase):
     def setUp(self):
         setup_module_env()
