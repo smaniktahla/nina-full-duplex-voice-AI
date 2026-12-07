@@ -108,6 +108,8 @@ def save_facts(facts):
     os.chmod(PROFILE, 0o600)
 
 
+PLAYBACK_MARGIN_S = float(os.environ.get("PROACTIVE_PLAYBACK_MARGIN", "0.5"))
+
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
 
@@ -165,7 +167,7 @@ class Session:
         self.t0 = self.loop.time()
         self.stt = StreamingSTT(shared_model=sh.whisper, executor=sh.stt_pool, on_event=self.on_stt,
                                 sens=float(os.environ.get("SENS", "0.4")), hotwords=tools_mod.stt_hotwords())
-        self.stt.keep_trivial = lambda: tools_mod.schedule_awaiting() or self.route_offer_fresh()
+        self.stt.keep_trivial = lambda: bool(self.question) or tools_mod.schedule_awaiting() or self.route_offer_fresh()
         self.tts = TtsModel()
         self.tts.WPS = 2.6
         self.reset_conv()
@@ -191,6 +193,7 @@ class Session:
         self.closed = False
         self.sbuf, self.sbuf_timer, self.resp_started = "", None, False
         self.resp_task, self.convo, self.cur_rid, self.last_final = None, [], "-", ""
+        self.question, self.play_end = None, 0.0              # open proactive question; loop time the sent speech finishes playing
 
     def now(self):
         return (self.loop.time() - self.t0) * 1000
@@ -261,6 +264,43 @@ class Session:
         self.speak(text, final=True)
         await self.send(t="assistant", text=text, proactive=interaction_id)
 
+    async def ask(self, question, interaction_id, timeout):
+        """One proactive question (proactive.py): speak it with the mic ignored, then hear exactly one utterance, no wake word.
+        Returns {"status": "heard", "transcript"} or timeout / cancelled / unavailable. The utterance never reaches the model."""
+        if self.question or self.notes.dictating() or self.stt.in_utt or self.stt.pending or self.user_buf \
+                or (self.llm_task and not self.llm_task.done()) or self.tts.speaking(self.now()):
+            return {"status": "unavailable", "reason": "busy"}
+        if self.closed or self.ws.closed:
+            return {"status": "unavailable", "reason": "disconnected"}
+        log("PROACTIVE ask id=%s chars=%d" % (interaction_id, len(question)))
+        q = self.question = {"listening": False, "result": self.loop.create_future()}
+        try:
+            await self.announce(question, interaction_id)
+            await asyncio.wait(list(self.tts_jobs), timeout=20) if self.tts_jobs else None
+            # the audio is sent faster than it plays: wait until the client has finished speaking it, plus its buffer
+            await asyncio.wait([q["result"]], timeout=max(0.0, self.play_end - self.loop.time()) + PLAYBACK_MARGIN_S)
+            if not q["result"].done():
+                self.stt.reset_utt()
+                self.stt.pending, self.stt.listen_only, self.stt.boost = [], False, 1.0
+                q["listening"] = True
+                await self.send(t="question", id=interaction_id, listening=True)
+                await asyncio.wait([q["result"]], timeout=timeout)
+            if not q["result"].done() and self.stt.in_utt:                # they started answering just before the deadline
+                await asyncio.wait([q["result"]], timeout=4)
+            result = q["result"].result() if q["result"].done() else {"status": "timeout"}
+        finally:
+            self.question = None
+            self.stt.reset_utt()
+            self.stt.pending = []
+            self.sync_listen_mode()
+            await self.send(t="question", id=interaction_id, listening=False)
+        log("PROACTIVE ask id=%s ended: %s" % (interaction_id, result["status"]))      # never the transcript
+        return result
+
+    def answer_question(self, status, **kw):
+        if self.question and not self.question["result"].done():
+            self.question["result"].set_result(dict(status=status, **kw))
+
     def set_state(self, s):
         if s != self.state:
             log("STATE", self.state, "->", s)
@@ -269,6 +309,11 @@ class Session:
 
     # ------------------------------------------------------------ STT callbacks (event loop thread)
     def on_stt(self, kind, text):
+        if self.question:                                    # a proactive question owns the microphone: nothing reaches wake or the model
+            if self.question["listening"] and kind == "final" and text.strip():
+                self.stt.pending = []
+                self.answer_question("heard", transcript=text.strip())
+            return
         if kind == "wake_check":
             if self.sess.asleep and self.phrase_mode:
                 matched = bool(re.search(PHRASE_WAKE[self.sess.cfg.wake_word], text.strip(), re.I))
@@ -381,6 +426,7 @@ class Session:
                     break
                 try:
                     await self.ws.send_bytes(struct.pack("<I", self.sh.sample_rate) + b)
+                    self.play_end = max(self.play_end, self.loop.time()) + len(b) / (2 * self.sh.sample_rate)
                 except Exception:
                     break
 
@@ -675,6 +721,8 @@ class Session:
             self.llm_task = None
 
     async def tick(self):
+        if self.question:                                    # the answer belongs to the proactive question, never to the controller
+            return
         if self.sess.asleep:
             return                                                      # no STT, no LLM while asleep
         S = CFG["sentinel"]
@@ -1248,7 +1296,10 @@ class Session:
         try:
             async for msg in self.ws:
                 if msg.type == web.WSMsgType.BINARY:
-                    if self.sess.asleep:
+                    if self.question:                                # deaf while asking (her own voice), then feed the answer
+                        if self.question["listening"]:
+                            self.stt.feed(msg.data)
+                    elif self.sess.asleep:
                         if self.phrase_mode:
                             self.stt.feed(msg.data)                  # phrase wake word: recogniser in listen-only mode
                         elif self.wake_det:
@@ -1259,6 +1310,7 @@ class Session:
                 elif msg.type == web.WSMsgType.TEXT:
                     m = json.loads(msg.data)
                     if m.get("t") == "stop":
+                        self.answer_question("cancelled")
                         self.interrupt("stop button")
                     elif m.get("t") == "timer_alarm_stop":
                         await tools_mod.timer_request(self.http, "stop the timer")
@@ -1290,6 +1342,7 @@ class Session:
             except Exception as e:                                         # noqa: BLE001
                 log("notes autosave failed:", repr(e)[:100])
             self.closed = True
+            self.answer_question("unavailable", reason="disconnected")
             if self.wake_det:
                 await self.wake_det.stop()
             for t in self.tasks:
@@ -1331,6 +1384,17 @@ async def api_proactive_announce(request):
     except Exception:                                                # noqa: BLE001
         body = None
     status, reply = await proactive.DISPATCHER.announce(body)
+    return web.json_response(reply, status=status)
+
+
+async def api_proactive_ask(request):
+    if not _may_dispatch(request):
+        return web.json_response({"error": "service or admin only"}, status=403)
+    try:
+        body = await request.json()
+    except Exception:                                                # noqa: BLE001
+        body = None
+    status, reply = await proactive.DISPATCHER.ask(body)
     return web.json_response(reply, status=status)
 
 
@@ -1389,6 +1453,7 @@ def main():
     app.router.add_static("/icons", os.path.join(HERE, "static", "icons"))
     app.router.add_get("/api/config", api_config)
     app.router.add_post("/api/proactive/announce", api_proactive_announce)
+    app.router.add_post("/api/proactive/ask", api_proactive_ask)
     app.router.add_get("/api/proactive/endpoints", api_proactive_endpoints)
     app.router.add_get("/api/voice_sample", api_voice_sample)
     auth.LOG = log                                                  # login/logout/password events go to the server log (no secrets)
