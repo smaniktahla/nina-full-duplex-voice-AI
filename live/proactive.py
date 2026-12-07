@@ -7,7 +7,9 @@ Contract, POST /api/proactive/announce (service token or admin; X-Nina-CSRF: 1 a
      "id": "<idempotency key, optional>", "expires_s": 300, "test": false}
 Reply: {"interaction_id", "status", "delivered_to": [...]}; status is one of
     delivered | recorded | duplicate | unavailable | suppressed | disabled | invalid
-An endpoint id is the screen the client declared (kiosk) or its peer address; GET /api/proactive/endpoints lists them.
+An endpoint id is the screen the client declared (kiosk) or its peer address, renamed by NINA_ENDPOINT_NAMES (private JSON,
+{"<screen id or peer address>": "<name>"}) so a name can follow the room without touching dashboard screen ids.
+GET /api/proactive/endpoints lists them.
 
 POST /api/proactive/ask (same auth) speaks a question, opens one bounded listening window and replies when it closes:
     {"question": "...", "target": "<endpoint id>", "timeout": 15, "priority": "routine|high|critical", "id": "...", "test": false,
@@ -23,6 +25,7 @@ critical still speak. Critical alerts must never depend on this path (see the ep
 notifications stay the guarantee. PROACTIVE=0 turns the whole thing off (rollback flag). Message text is never written to the log.
 """
 import asyncio
+import json
 import os
 import re
 import time
@@ -74,6 +77,17 @@ def enabled():
     return os.environ.get("PROACTIVE", "1") != "0"
 
 
+def endpoint_name(screen, peer):
+    """The declared screen wins over the peer address; either may be given a friendlier name."""
+    try:
+        names = json.loads(os.environ.get("NINA_ENDPOINT_NAMES", "") or "{}")
+        names = names if isinstance(names, dict) else {}
+    except ValueError:
+        names = {}
+    key = screen or peer
+    return str(names.get(key) or key)
+
+
 def parse_quiet(spec):
     """'22:00-07:00' -> (start_min, end_min); empty/invalid -> None."""
     try:
@@ -96,6 +110,7 @@ def in_quiet(quiet, minute_of_day):
 class Dispatcher:
     def __init__(self, clock=time.monotonic, local_minute=None):
         self.endpoints = {}                                              # id -> object with async announce(text, interaction_id)
+        self._same_id = {}                                               # id -> every session registered under it, newest last
         self.seen = {}                                                   # idempotency key -> (expiry, reply)
         self.history = deque(maxlen=HISTORY)                             # metadata only, never the message text
         self.asks = {}                                                   # idempotency key -> (expiry, task)
@@ -104,11 +119,16 @@ class Dispatcher:
         self.local_minute = local_minute or (lambda: time.localtime().tm_hour * 60 + time.localtime().tm_min)
 
     def register(self, endpoint_id, session):
-        self.endpoints[endpoint_id] = session
+        self._same_id.setdefault(endpoint_id, []).append(session)
+        self.endpoints[endpoint_id] = session                            # newest wins (a reconnect before the old socket dies)
 
     def unregister(self, endpoint_id, session):
-        if self.endpoints.get(endpoint_id) is session:
-            del self.endpoints[endpoint_id]
+        left = [s for s in self._same_id.get(endpoint_id, []) if s is not session]
+        if left:                                                          # another client with this name is still connected
+            self._same_id[endpoint_id], self.endpoints[endpoint_id] = left, left[-1]
+        else:
+            self._same_id.pop(endpoint_id, None)
+            self.endpoints.pop(endpoint_id, None)
 
     def _record(self, reply, priority, target, test):
         self.history.append({"at": time.time(), "interaction_id": reply["interaction_id"], "status": reply["status"],
