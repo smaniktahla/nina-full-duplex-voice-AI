@@ -193,3 +193,23 @@ def test_no_acknowledgement_without_speech():
     ep = Asker({"status": "timeout"})
     run(disp(k=ep).ask(q()))
     assert ep.said == []
+
+
+def test_endpoint_names(monkeypatch):
+    assert proactive.endpoint_name("screen_a", "10.0.0.1") == "screen_a" and proactive.endpoint_name(None, "10.0.0.2") == "10.0.0.2"
+    monkeypatch.setenv("NINA_ENDPOINT_NAMES", '{"screen_a": "office", "10.0.0.2": "den"}')
+    assert proactive.endpoint_name("screen_a", "10.0.0.1") == "office" and proactive.endpoint_name(None, "10.0.0.2") == "den"
+    for bad in ("junk", "[1]"):
+        monkeypatch.setenv("NINA_ENDPOINT_NAMES", bad)
+        assert proactive.endpoint_name("screen_a", "x") == "screen_a"
+
+
+def test_second_client_with_same_name_is_not_forgotten():
+    a, b = Ep(), Ep()
+    d = disp()
+    d.register("k", a)
+    d.register("k", b)
+    d.unregister("k", b)
+    assert d.endpoints["k"] is a
+    d.unregister("k", a)
+    assert "k" not in d.endpoints
