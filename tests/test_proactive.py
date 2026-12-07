@@ -112,7 +112,10 @@ def test_match_answer(said, want):
 
 class Asker:
     def __init__(self, result, gate=None):
-        self.result, self.gate, self.asked = result, gate, []
+        self.result, self.gate, self.asked, self.said = result, gate, [], []
+
+    async def announce(self, text, iid):
+        self.said.append(text)
 
     async def ask(self, text, iid, timeout):
         self.asked.append(text)
@@ -173,3 +176,20 @@ def test_announce_does_not_talk_over_a_question():
     d.busy.add("k")
     assert run(d.announce({"message": "x"}))[1]["status"] == "unavailable" and not e.said
     assert run(d.announce({"message": "x", "priority": "critical"}))[1]["status"] == "delivered"
+
+
+@pytest.mark.parametrize("heard,answers,said", [
+    ("yes", ANSWERS, [proactive.ACK_ANSWERED]),
+    ("maybe", ANSWERS, [proactive.ACK_UNMATCHED]),
+    ("yes", [{"id": "yes", "sentences": ["yes"], "reply": "Okay, turning it off now."}], ["Okay, turning it off now."]),
+    ("yes", [{"id": "yes", "sentences": ["yes"], "reply": ""}], [])])
+def test_ask_acknowledges_what_it_heard(heard, answers, said):
+    ep = Asker({"status": "heard", "transcript": heard})
+    run(disp(k=ep).ask(q(answers=answers)))
+    assert ep.said == said
+
+
+def test_no_acknowledgement_without_speech():
+    ep = Asker({"status": "timeout"})
+    run(disp(k=ep).ask(q()))
+    assert ep.said == []

@@ -14,7 +14,9 @@ POST /api/proactive/ask (same auth) speaks a question, opens one bounded listeni
      "answers": [{"id": "yes", "sentences": ["yes", "go ahead"]}, ...]}
 Reply: {"interaction_id", "status", "answer_id", "transcript", "endpoint"}; status is answered | timeout | unmatched | unavailable |
 cancelled | error | duplicate-safe repeats of those | suppressed | disabled | invalid. Only "answered" ever carries an answer_id: silence,
-ambiguity and failures authorize nothing. Matching is deterministic (no model). Repeating an id returns the first result and asks nothing.
+ambiguity and failures authorize nothing.
+After a heard utterance Nina acknowledges it out loud: the matched answer's optional "reply", else ACK_ANSWERED; ACK_UNMATCHED when it
+matched nothing. The acknowledgement only says it was heard, never that anything was done (the caller reports outcomes). Matching is deterministic (no model). Repeating an id returns the first result and asks nothing.
 
 Rules: informational is recorded, never spoken. Quiet hours (PROACTIVE_QUIET="22:00-07:00", local time) suppress routine; high and
 critical still speak. Critical alerts must never depend on this path (see the epic): this is a convenience layer, HA's own
@@ -32,6 +34,8 @@ MAX_MESSAGE = 500
 MAX_EXPIRES_S = 3600
 HISTORY = 200
 MAX_TIMEOUT_S = 60
+ACK_ANSWERED = "Okay, got it."
+ACK_UNMATCHED = "Sorry, I didn't understand that, so I'm not doing anything."
 RESULT_TTL_S = 900
 NEGATIONS = {"no", "not", "dont", "never", "nope", "stop", "cancel", "wait"}
 FILLERS = {"um", "uh", "hmm", "well", "oh", "okay", "ok", "nina", "hey", "please", "thanks", "thank", "you"}
@@ -62,7 +66,7 @@ def match_answer(transcript, answers):
 def valid_answers(answers):
     return (isinstance(answers, list) and 0 < len(answers) <= 10 and all(
         isinstance(a, dict) and isinstance(a.get("id"), str) and a["id"] and isinstance(a.get("sentences"), list)
-        and 0 < len(a["sentences"]) <= 30 and all(isinstance(x, str) and words(x) for x in a["sentences"]) for a in answers)
+        and 0 < len(a["sentences"]) <= 30 and isinstance(a.get("reply", ""), str) and len(a.get("reply", "")) <= MAX_MESSAGE and all(isinstance(x, str) and words(x) for x in a["sentences"]) for a in answers)
         and len({a["id"] for a in answers}) == len(answers))
 
 
@@ -215,6 +219,12 @@ class Dispatcher:
             if r["status"] != "heard":
                 return done(r["status"], eid, **({"reason": r["reason"]} if r.get("reason") else {}))
             answer = match_answer(r["transcript"], answers)
+            ack = next((a.get("reply", ACK_ANSWERED) for a in answers if a["id"] == answer), ACK_UNMATCHED)
+            if ack:                                                       # "reply": "" keeps that answer silent
+                try:
+                    await self.endpoints[eid].announce(ack, iid)
+                except Exception:                                        # noqa: BLE001  the answer still counts if the ack fails
+                    pass
             return done("answered" if answer else "unmatched", eid, answer, r["transcript"])
         except Exception:                                                # noqa: BLE001
             return done("error", eid)
