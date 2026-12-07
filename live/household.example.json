@@ -19,6 +19,7 @@
   "frigate_outdoor": ["<Frigate camera name>"],
   "frigate_hidden": ["<camera Nina must never look at>"],
   "frigate_journal_cameras": ["<Frigate camera name>"],
+  "world_cameras": {"<Frigate camera name>": "<place name, e.g. yard>"},
   "region": "<state or area code, e.g. VA>",
   "places": {"Example Beer Garden": "Example Beer Garden, <town>"},
   "phone_notify_service": "mobile_app_<your-phone>",

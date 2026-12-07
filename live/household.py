@@ -46,6 +46,7 @@ DEFAULTS = {
     "frigate_hidden": [],                       # cameras Nina must never look at (bedrooms, bathrooms ...)
     "frigate_journal_cameras": [],              # cameras whose detected events are described into the visual journal (empty = journal off)
     "frigate_journal_labels": ["person", "dog", "car", "truck", "cat"],
+    "world_cameras": {},                        # world model (live/world/): {"Camera_Id": "place name"} allow-list; empty = off. Cameras in frigate_hidden are always excluded
     "timezone": "America/New_York",             # note dates/times are written in this zone
 }
 
