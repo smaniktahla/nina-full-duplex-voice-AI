@@ -369,7 +369,7 @@ def intent(text):
     if re.match(r"(turn|switch|open|close|set|lock|unlock|start|stop|play|add|remind)\b", t):
         return ""
     asks = re.search(r"\b(what s|what's|what is|what happened|what did|is the .*(door|gate|car|light|garage)|is (there|anyone|anybody|someone)|are there|did (someone|anyone|somebody|a|the|any)|"
-                     r"(has|have) (a |an |the |any |some )?\w+ (been|come|came|stopped|pulled|parked|visited)|have (any|the)|summari[sz]e|any (package|visitor|one|car|dog)|who s at|who's at|show me|can you see|look at)\b", t)
+                     r"(has|have) (a |an |the |any |some )?\w+ (been|come|came|stopped|pulled|parked|visited)|have (any|the)|summari[sz]e|any (package|visitor|one|car|dog)|who s at|who's at|what (?:do|can) you see|show me|can you see|look at)\b", t)
     place = cameras_in(t) or re.search(r"\b(outside|outdoors?)\b", t)
     if (asks or JOURNAL.search(t)) and (place or (JOURNAL.search(t) and labels_in(t))) and not re.search(r"\b(weather|temperature|calendar|timer|forecast|alarm|appointment|meeting)\b", t):
         return text

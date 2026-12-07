@@ -538,7 +538,7 @@ class Session:
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
                              vision.describe(self.http) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
-                             asyncio.to_thread(frigate_vision.answer, g) if k == "frigate" else
+                             camera_screen.answer(self.http, self.display_peer, g, self.display_screen) if k == "frigate" else
                              self.schedule_turn(g) if k == "schedule" else
                              ask_hermes(self.http, self.compose(j)))
             except asyncio.CancelledError:
