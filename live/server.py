@@ -274,6 +274,9 @@ class Session:
             return {"status": "unavailable", "reason": "disconnected"}
         log("PROACTIVE ask id=%s chars=%d" % (interaction_id, len(question)))
         q = self.question = {"listening": False, "result": self.loop.create_future()}
+        # The household-name bias made a plain "yes" decode as something else (or nothing). Decode the answer unbiased, and do not
+        # bias toward the answer words either: that could turn noise into permission.
+        hotwords, self.stt.hotwords = self.stt.hotwords, None
         try:
             await self.announce(question, interaction_id)
             await asyncio.wait(list(self.tts_jobs), timeout=20) if self.tts_jobs else None
@@ -289,7 +292,7 @@ class Session:
                 await asyncio.wait([q["result"]], timeout=4)
             result = q["result"].result() if q["result"].done() else {"status": "timeout"}
         finally:
-            self.question = None
+            self.question, self.stt.hotwords = None, hotwords
             self.stt.reset_utt()
             self.stt.pending = []
             self.sync_listen_mode()
