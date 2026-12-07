@@ -1373,7 +1373,7 @@ async def ws_handler(request):
 
 def _may_dispatch(request):
     user = auth.current_user(request)
-    return bool(user and user["role"] in ("service", "admin"))
+    return bool(user and user["role"] in ("service", "admin", "proactive"))
 
 
 async def api_proactive_announce(request):
