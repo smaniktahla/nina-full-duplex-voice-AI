@@ -8,6 +8,7 @@ weather, random. '' means nobody claims it: it goes to the reply model / Hermes 
   calendar  what is on the calendar, where/when is an appointment
   weather   forecast and current-conditions questions
   random    coin, dice, numbers, picks
+  media     status of Seerr requests, whether a title is in Plex yet, stalled / failed downloads (read-only; only when `media` is configured)
   schedule  add / remind (and answers to its read-back); needs the household's `schedule` calendars. Caller passes schedule_ops.owns().
   routine   'good morning' / 'good night': the household's configured device list, then spoken reports (routines.py)
 
@@ -20,7 +21,7 @@ import sys
 import os
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "needle-voice"))
-from needle_voice import display_ops, navigation_ops, random_ops                              # noqa: E402
+from needle_voice import display_ops, media_ops, navigation_ops, random_ops                              # noqa: E402
 
 _EVENT_WORDS = "workout|practice|lesson|class|game|dentist|doctor|haircut|appointment|meeting|event|breakfast|lunch|dinner|recital|match|session"
 CAL_RE = re.compile(r"\b(calendar|schedule|appointments?|events?|meetings?|agenda)\b"
@@ -75,7 +76,7 @@ def weather_question(text: str) -> bool:
     return bool(WEATHER_RE.search(t)) and not WEATHER_FOLLOWUP.search(t)
 
 
-def claim(text: str, *, schedule: bool = False, store=None, offered: bool = False, display: bool = True, nav: bool = True, places: dict = None, agenda_fresh: bool = False, routine_cfg: dict = None) -> str:
+def claim(text: str, *, schedule: bool = False, store=None, offered: bool = False, display: bool = True, nav: bool = True, places: dict = None, agenda_fresh: bool = False, routine_cfg: dict = None, media: bool = False) -> str:
     t = text or ""
     if clock_tool.owns(t):
         return "clock"
@@ -87,6 +88,8 @@ def claim(text: str, *, schedule: bool = False, store=None, offered: bool = Fals
         return "display"
     if nav and navigation_ops.owns(t, store, places):
         return "nav"
+    if media and media_ops.owns(t):                                    # needs a media word (plex, request, download...) so ordinary talk never lands here
+        return "media"
     if CAL_RE.search(t):
         return "calendar"
     if weather_question(t):

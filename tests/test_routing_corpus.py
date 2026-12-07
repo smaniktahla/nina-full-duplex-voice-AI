@@ -24,7 +24,7 @@ def load():
 
 def claimed(case):
     c = case["ctx"]
-    got = claims.claim(case["text"], store=Store(c.get("route")), offered=bool(c.get("offered")), agenda_fresh=bool(c.get("agenda")))
+    got = claims.claim(case["text"], store=Store(c.get("route")), offered=bool(c.get("offered")), agenda_fresh=bool(c.get("agenda")), media=True)
     if not got and notes_tool.voice_command(case["text"], bool(c.get("recording"))):
         return "notes"
     return got or "none"
@@ -40,7 +40,7 @@ def test_corpus_is_big_and_varied():
     routes = {}
     for c in cases:
         routes[c["route"]] = routes.get(c["route"], 0) + 1
-    assert set(routes) == {"display", "nav", "calendar", "weather", "random", "notes", "none", "clock"} and min(routes.values()) >= 5, routes
+    assert set(routes) == {"display", "nav", "calendar", "weather", "random", "notes", "none", "clock", "media"} and min(routes.values()) >= 5, routes
 
 
 def test_every_phrase_routes_as_labeled():

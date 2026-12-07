@@ -6,6 +6,7 @@
            single llama slot the voice loop runs on, so a long agent run there would stall every conversation tick.
 """
 import asyncio
+import urllib.parse
 import json
 import os
 import re
@@ -709,7 +710,7 @@ def claim(text, offered=None):
     import claims
     if _timer.owns(text):
         return "timer"
-    return claims.claim(text, schedule=schedule_owns(text), store=route_store(), offered=offer_fresh() if offered is None else offered, display=bool(KIOSK_TARGETS), nav=nav_configured(), places=PLACES, agenda_fresh=agenda_fresh(), routine_cfg=ROUTINES)
+    return claims.claim(text, schedule=schedule_owns(text), store=route_store(), offered=offer_fresh() if offered is None else offered, display=bool(KIOSK_TARGETS), nav=nav_configured(), places=PLACES, agenda_fresh=agenda_fresh(), routine_cfg=ROUTINES, media=media_enabled())
 
 
 def display_owns(text, offered=False):
@@ -739,6 +740,42 @@ async def kiosk_close(http, env=None):
     from needle_voice.result import Status
     store, io, cfg = env or display_env(http)
     return (await d.close_route(io, cfg)).status is Status.SUCCESS
+
+
+# ---------------------------------------------------------------- media request status (Needle's media_ops: Seerr + Radarr + Sonarr, read-only)
+from needle_voice import media_ops                                          # noqa: E402
+MEDIA_CONFIG = os.path.expanduser(os.environ.get("MEDIA_CONFIG", "~/.config/nina/media.json"))   # private: {"seerr": {"url", "key"}, "radarr": {...}, "sonarr": {...}}
+
+
+def media_services():
+    try:
+        return json.load(open(MEDIA_CONFIG))
+    except (OSError, ValueError):
+        return {}
+
+
+def media_enabled():
+    return bool(media_services().get("seerr"))
+
+
+async def media_request(http, text):
+    """Spoken question about requested movies/shows -> media_ops. Only GETs; keys come from the private file, never from the repo. Down services are said, not guessed."""
+    svc = media_services()
+    if not svc.get("seerr"):
+        return "Media status isn't set up yet."
+
+    async def fetch(service, path, params):
+        s = svc.get(service)
+        if not s:
+            return None
+        try:
+            q = ("?" + urllib.parse.urlencode(params, quote_via=urllib.parse.quote)) if params else ""      # Seerr rejects "+" for a space: it must be %20
+            async with http.get(s["url"].rstrip("/") + path + q, headers={"X-Api-Key": s["key"]}, timeout=aiohttp.ClientTimeout(total=8)) as r:
+                return await r.json() if r.status == 200 else None
+        except Exception:                                                    # noqa: BLE001
+            return None
+    res = await media_ops.handle(text, fetch)
+    return res.speech or "(I could not tell what media question was wanted)"
 
 
 async def random_request(http, text):

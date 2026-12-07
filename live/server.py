@@ -65,7 +65,7 @@ LIVE_NOTE = ("\nThis is a live spoken conversation with one person. Speak natura
              "TOOLS (they run in the background; keep talking while they work). ROUTING: anything about the home (lights, switches, "
              "temperatures, what's on) or current weather -> '@ha <request in plain words>'; weather forecasts -> "
              "'@weather today' / '@weather tomorrow' / '@weather week'; the user's calendar -> '@calendar today' / '@calendar tomorrow' / "
-             "'@calendar week'; random numbers, coin flips, dice and picking between options -> '@random <the request in plain words>' (a real random-number service answers: NEVER invent a random result yourself). These answer in under a second: NEVER use @search or @hermes for weather, calendar or home questions. "
+             "'@calendar week'; random numbers, coin flips, dice and picking between options -> '@random <the request in plain words>' (a real random-number service answers: NEVER invent a random result yourself); requested movies and shows (status of requests, whether something is in Plex yet, stalled or failed downloads) -> '@media <the request in plain words>' (a real lookup answers: NEVER guess a status). These answer in under a second: NEVER use @search or @hermes for weather, calendar or home questions. "
              "@ha is ONLY for devices, sensors, the time and current weather: never use it for personal facts or general questions. Only if those fail, escalate. For the rest: "
              "(a) @search <query> looks something up on the web and returns in a few seconds: use it for anything current or that you "
              "are unsure of (news, prices, recent facts, weather, scores). "
@@ -533,6 +533,7 @@ class Session:
                              tools_mod.routine_request(self.http, g) if k == "routine" else
                              tools_mod.team_request(self.http, g) if k == "team" else
                              tools_mod.random_request(self.http, g) if k == "random" else
+                             tools_mod.media_request(self.http, g) if k == "media" else
                              self.route_display(g) if k == "display" else
                              self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
@@ -631,7 +632,7 @@ class Session:
         if action == "notes":
             self.notes.handle(arg)
             return
-        if action in ("search", "hermes", "ha", "weather", "calendar", "random", "display", "nav", "timer", "clock", "routine", "schedule", "team"):
+        if action in ("search", "hermes", "ha", "weather", "calendar", "random", "media", "display", "nav", "timer", "clock", "routine", "schedule", "team"):
             if arg or action in ("weather", "calendar"):
                 self.start_tool(action, arg or "today")
             return
@@ -948,7 +949,7 @@ class Session:
             if not self.answer_open:
                 self.cont_n = 0
             claimed = tools_mod.claim(user_said or "", offered=self.route_offer_fresh()) if (RESPONDER and not events and not tool) else ""
-            if claimed in ("display", "nav", "random", "timer", "clock", "routine", "schedule"):
+            if claimed in ("display", "nav", "random", "media", "timer", "clock", "routine", "schedule"):
                 # show/close the route, distance and travel time, coin/dice: code and a tool answer; the model cannot know and must not guess
                 log("   (%s request without a tool tag: starting @%s)" % (claimed, claimed))
                 self.user_buf = ""                                          # the direct hand-off in the tick must not start it a second time

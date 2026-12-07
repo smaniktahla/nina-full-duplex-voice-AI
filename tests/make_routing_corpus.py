@@ -56,6 +56,11 @@ NONE = ["what's the capital of France", "tell me a joke", "how long does it take
         "what's seventeen times twelve", "play some music", "were you able to find that", "yes", "sure"]
 
 
+MEDIA = ["what's the status of our requests", "how are our requests doing", "what have we requested lately", "is anything stalled in the downloads", "are any downloads stuck",
+         "what's downloading right now", "is there anything new on plex", "is Example Movie in plex yet", "has Sample Show finished downloading", "is Example Movie stalled",
+         "did the Example Movie request go through", "what's in the download queue"]
+
+
 def main():
     rows = []
     add = lambda text, label, **ctx: rows.append({"text": text, "route": label, "ctx": ctx})
@@ -81,6 +86,8 @@ def main():
         add(t, "none")
     for t in CALENDAR:
         add(t, "calendar")
+    for t in MEDIA:
+        add(t, "media")
     for t in RANDOM:
         add(t, "random")
     for t in AGENDA_FOLLOWUP:
