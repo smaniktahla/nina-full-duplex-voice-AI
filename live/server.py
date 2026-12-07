@@ -48,6 +48,7 @@ import camera_screen  # noqa: E402
 import frigate_vision  # noqa: E402
 import route_screen  # noqa: E402
 import auth  # noqa: E402
+import proactive  # noqa: E402
 import notes_tool                                              # noqa: E402
 from tools import ask_hermes, calendar, ha_say, hermes_key, weather, web_search          # noqa: E402
 
@@ -252,6 +253,13 @@ class Session:
             await self.ws.send_str(json.dumps(m))
         except Exception:
             pass
+
+    async def announce(self, text, interaction_id):
+        """Proactive speech (proactive.py): spoken at once on this endpoint, no wake word, no listening window."""
+        log("PROACTIVE announce id=%s chars=%d" % (interaction_id, len(text)))                   # the text itself is never logged
+        self.resp_started = False
+        self.speak(text, final=True)
+        await self.send(t="assistant", text=text, proactive=interaction_id)
 
     def set_state(self, s):
         if s != self.state:
@@ -1299,12 +1307,37 @@ async def ws_handler(request):
     session.display_screen = route_screen.declared_screen(request.headers) if user and user["role"] == "service" else None
     session.dashboard_browser = route_screen.target(session.display_peer, screen=session.display_screen)
     tools_mod._timer_listeners.add(session.send)
+    endpoint_id = session.display_screen or session.display_peer
+    proactive.DISPATCHER.register(endpoint_id, session)
     try:
         await session.run()
     finally:
         tools_mod._timer_listeners.discard(session.send)
+        proactive.DISPATCHER.unregister(endpoint_id, session)
     log("client disconnected", request.remote)
     return ws
+
+
+def _may_dispatch(request):
+    user = auth.current_user(request)
+    return bool(user and user["role"] in ("service", "admin"))
+
+
+async def api_proactive_announce(request):
+    if not _may_dispatch(request):
+        return web.json_response({"error": "service or admin only"}, status=403)
+    try:
+        body = await request.json()
+    except Exception:                                                # noqa: BLE001
+        body = None
+    status, reply = await proactive.DISPATCHER.announce(body)
+    return web.json_response(reply, status=status)
+
+
+async def api_proactive_endpoints(request):
+    if not _may_dispatch(request):
+        return web.json_response({"error": "service or admin only"}, status=403)
+    return web.json_response({"enabled": proactive.enabled(), "endpoints": sorted(proactive.DISPATCHER.endpoints)})
 
 
 async def api_config(request):
@@ -1355,6 +1388,8 @@ def main():
     app.router.add_get("/favicon.ico", lambda r: web.FileResponse(os.path.join(HERE, "static", "favicon.ico")))
     app.router.add_static("/icons", os.path.join(HERE, "static", "icons"))
     app.router.add_get("/api/config", api_config)
+    app.router.add_post("/api/proactive/announce", api_proactive_announce)
+    app.router.add_get("/api/proactive/endpoints", api_proactive_endpoints)
     app.router.add_get("/api/voice_sample", api_voice_sample)
     auth.LOG = log                                                  # login/logout/password events go to the server log (no secrets)
     auth.add_routes(app)
