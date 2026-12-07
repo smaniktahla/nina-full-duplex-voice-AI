@@ -1,9 +1,10 @@
 import asyncio
 import os
 import sys
+import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "live"))
 import proactive
-from proactive import Dispatcher, in_quiet, parse_quiet
+from proactive import Dispatcher, in_quiet, match_answer, parse_quiet
 
 
 class Ep:
@@ -93,3 +94,82 @@ def test_history_has_no_message_text():
     d = disp(k=Ep())
     run(d.announce({"message": "private household sentence"}))
     assert "private" not in repr(list(d.history))
+
+
+ANSWERS = [{"id": "yes", "sentences": ["yes", "yes please", "go ahead", "shut it off"]},
+           {"id": "no", "sentences": ["no", "not yet", "leave it running"]},
+           {"id": "defer", "sentences": ["ask me later", "give it another fifteen minutes"]}]
+
+
+@pytest.mark.parametrize("said,want", [
+    ("Yes.", "yes"), ("yes please", "yes"), ("um, go ahead", "yes"), ("Okay, shut it off, thanks.", "yes"), ("yes yes", "yes"),
+    ("No.", "no"), ("not yet", "no"), ("Leave it running.", "no"), ("ask me later", "defer"),
+    ("don't shut it off", None), ("do not go ahead", None), ("yes but not yet", None), ("no, shut it off", None),
+    ("yesterday", None), ("what time is it", None), ("I said yes to the dress", None), ("", None)])
+def test_match_answer(said, want):
+    assert match_answer(said, ANSWERS) == want
+
+
+class Asker:
+    def __init__(self, result, gate=None):
+        self.result, self.gate, self.asked = result, gate, []
+
+    async def ask(self, text, iid, timeout):
+        self.asked.append(text)
+        if self.gate:
+            await self.gate.wait()
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def q(**kw):
+    return dict({"question": "Shut it off?", "answers": ANSWERS, "target": "k"}, **kw)
+
+
+@pytest.mark.parametrize("result,status,answer", [
+    ({"status": "heard", "transcript": "go ahead"}, "answered", "yes"),
+    ({"status": "heard", "transcript": "maybe"}, "unmatched", None),
+    ({"status": "timeout"}, "timeout", None), ({"status": "cancelled"}, "cancelled", None),
+    ({"status": "unavailable", "reason": "disconnected"}, "unavailable", None), (RuntimeError("x"), "error", None)])
+def test_ask_statuses(result, status, answer):
+    r = run(disp(k=Asker(result)).ask(q()))[1]
+    assert (r["status"], r["answer_id"], r["endpoint"]) == (status, answer, "k")
+
+
+def test_ask_validation_and_targets():
+    d = disp(k=Asker({"status": "timeout"}))
+    for bad in ({"question": ""}, {"answers": []}, {"answers": [{"id": "a", "sentences": []}]}, {"answers": ANSWERS + ANSWERS},
+                {"timeout": 0}, {"timeout": 600}, {"priority": "informational"}):
+        assert run(d.ask(q(**bad)))[0] == 400, bad
+    assert run(d.ask(q(target="elsewhere")))[1]["status"] == "unavailable"
+    assert run(d.ask(q(target="any")))[1]["status"] == "timeout"
+    d.register("k2", Asker({"status": "timeout"}))
+    assert run(d.ask(q(target="any")))[1]["status"] == "unavailable"
+
+
+def test_ask_one_at_a_time_and_repeat_id_asks_once():
+    async def go():
+        gate = asyncio.Event()
+        ep = Asker({"status": "heard", "transcript": "yes"}, gate)
+        d = disp(k=ep)
+        first = asyncio.ensure_future(d.ask(q(id="p1")))
+        again = asyncio.ensure_future(d.ask(q(id="p1")))
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        other = (await d.ask(q(id="p2")))[1]
+        assert other["status"] == "unavailable" and other["reason"] == "busy"
+        gate.set()
+        a, b = (await first)[1], (await again)[1]
+        assert a == b and a["answer_id"] == "yes" and len(ep.asked) == 1
+        assert (await d.ask(q(id="p1")))[1] == a and len(ep.asked) == 1       # late repeat: same result, nothing asked
+        assert "yes" not in repr([{k: v for k, v in h.items() if k != "status"} for h in d.history])
+    run(go())
+
+
+def test_announce_does_not_talk_over_a_question():
+    e = Ep()
+    d = disp(k=e)
+    d.busy.add("k")
+    assert run(d.announce({"message": "x"}))[1]["status"] == "unavailable" and not e.said
+    assert run(d.announce({"message": "x", "priority": "critical"}))[1]["status"] == "delivered"
