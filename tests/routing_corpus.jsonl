@@ -299,6 +299,18 @@
 {"text": "am I free thursday", "route": "calendar", "ctx": {}}
 {"text": "what's on my agenda for the week", "route": "calendar", "ctx": {}}
 {"text": "what's on the calendar for the day after tomorrow", "route": "calendar", "ctx": {}}
+{"text": "what's the status of our requests", "route": "media", "ctx": {}}
+{"text": "how are our requests doing", "route": "media", "ctx": {}}
+{"text": "what have we requested lately", "route": "media", "ctx": {}}
+{"text": "is anything stalled in the downloads", "route": "media", "ctx": {}}
+{"text": "are any downloads stuck", "route": "media", "ctx": {}}
+{"text": "what's downloading right now", "route": "media", "ctx": {}}
+{"text": "is there anything new on plex", "route": "media", "ctx": {}}
+{"text": "is Example Movie in plex yet", "route": "media", "ctx": {}}
+{"text": "has Sample Show finished downloading", "route": "media", "ctx": {}}
+{"text": "is Example Movie stalled", "route": "media", "ctx": {}}
+{"text": "did the Example Movie request go through", "route": "media", "ctx": {}}
+{"text": "what's in the download queue", "route": "media", "ctx": {}}
 {"text": "flip a coin", "route": "random", "ctx": {}}
 {"text": "toss a coin", "route": "random", "ctx": {}}
 {"text": "heads or tails", "route": "random", "ctx": {}}
