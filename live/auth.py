@@ -22,6 +22,7 @@ from aiohttp import web
 
 DIR = os.path.expanduser(os.environ.get("NINA_AUTH_DIR", "~/.config/nina"))
 USERS, SECRET, SERVICE = (os.path.join(DIR, n) for n in ("users.json", "auth_secret", "service_token"))
+PROACTIVE = os.path.join(DIR, "proactive_token")                       # for Home Assistant: may only use /api/proactive/
 COOKIE, TTL, MIN_PW = "nina_session", 12 * 3600, 10
 ADMIN_ONLY = ("/api/speakers/", "/api/users")
 NAME_RE = re.compile(r"^[a-z0-9_.-]{2,32}$")
@@ -89,6 +90,10 @@ def service_token():
     return _secret(SERVICE)
 
 
+def proactive_token():
+    return _secret(PROACTIVE)
+
+
 def _stamp(user):          # changes whenever the password hash changes, so old sessions die
     return hashlib.sha256(user["hash"].encode()).hexdigest()[:10]
 
@@ -115,6 +120,8 @@ def current_user(request):
     svc = request.headers.get("X-Nina-Service")
     if svc and hmac.compare_digest(svc, service_token()):
         return {"name": "service", "role": "service"}
+    if svc and hmac.compare_digest(svc, proactive_token()):
+        return {"name": "proactive", "role": "proactive"}
     t = read_token(request.cookies.get(COOKIE, ""))
     u = load_users().get(t[0]) if t else None
     if u and hmac.compare_digest(_stamp(u), t[1]):
@@ -156,6 +163,8 @@ async def middleware(request, handler):
         origin = request.headers.get("Origin")
         if origin and urlparse(origin).netloc != request.host:
             return _json(403, error="bad origin")
+    if user["role"] == "proactive" and not path.startswith("/api/proactive/"):
+        return _json(403, error="proactive token: /api/proactive/ only")
     if path.startswith(ADMIN_ONLY) and user["role"] != "admin":
         return _json(403, error="admin only")
     return await handler(request)
@@ -308,6 +317,7 @@ async def login_page(request):
 
 
 def add_routes(app):
+    proactive_token()
     service_token()                                                    # make sure the script token exists before anything connects
     app.router.add_get("/login", login_page)
     app.router.add_get("/api/auth/me", me)

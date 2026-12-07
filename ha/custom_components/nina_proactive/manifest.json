@@ -1,0 +1,9 @@
+{
+  "domain": "nina_proactive",
+  "name": "Nina Proactive",
+  "version": "0.1.0",
+  "dependencies": [],
+  "requirements": [],
+  "codeowners": [],
+  "iot_class": "local_push"
+}
