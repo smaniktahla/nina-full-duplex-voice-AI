@@ -758,6 +758,11 @@ def media_enabled():
     return bool(media_services().get("seerr"))
 
 
+def media_owns(text):
+    """A finished question about requested movies/shows, and the skill is configured: code answers it, the tick model does not get to decide."""
+    return media_enabled() and media_ops.owns(text)
+
+
 async def media_request(http, text):
     """Spoken question about requested movies/shows -> media_ops. Only GETs; keys come from the private file, never from the repo. Down services are said, not guessed."""
     svc = media_services()

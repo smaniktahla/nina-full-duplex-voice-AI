@@ -758,6 +758,17 @@ class Session:
             self.pol.commit(said, said, "", "silent")
             self.start_tool("schedule", said)
             return
+        if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
+                and tools_mod.media_owns(self.user_buf)):
+            # a finished question about requested movies and shows ("is anything stalled?"): a read-only lookup by code. The tick model must not get to decide:
+            # it scored that three-word question as not meant for Nina, stayed silent, and the answer was lost.
+            said, self.user_buf = self.user_buf, ""
+            log("   (media request %r: starting @media)" % said[:80])
+            self.sess.add_turn("user", said)
+            self.notes.capture("user", said)
+            self.pol.commit(said, said, "", "silent")
+            self.start_tool("media", said)
+            return
         if self.answer_open and text and not is_backchannel(text):
             self.answer_open = False
             self.cont_n = 0
