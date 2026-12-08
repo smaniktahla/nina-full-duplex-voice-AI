@@ -1,0 +1,151 @@
+blueprint:
+  name: "Nina: valve left running (watchdog)"
+  description: >-
+    For a fill or irrigation valve. After a while Nina asks whether to shut it off. At the hard limit it is closed without
+    asking, whether or not Nina is working. Every close is checked against the valve's reported state, and a failure is sent
+    to a phone directly. A reported "closed" is the device's word: it does not prove water has stopped.
+  domain: automation
+  input:
+    valve:
+      name: Valve
+      selector: {entity: {domain: valve}}
+    name:
+      name: Spoken name
+      default: the pool filler
+      selector: {text: {}}
+    ask_after:
+      name: Ask after it has run this long
+      default: {minutes: 60}
+      selector: {duration: {}}
+    hard_limit:
+      name: Close without asking after
+      default: {minutes: 70}
+      selector: {duration: {}}
+    verify_timeout:
+      name: How long to wait for "closed"
+      default: {seconds: 60}
+      selector: {duration: {}}
+    target:
+      name: Nina endpoint
+      default: any
+      selector: {text: {}}
+    notify_service:
+      name: Phone notify action for failures
+      description: For example notify.mobile_app_my_phone. Called directly, not through Nina.
+      selector: {text: {}}
+    after_voice_close:
+      name: Also do this after you answered yes and it closed
+      description: For example start a timer that holds off auto-refill.
+      default: []
+      selector: {action: {}}
+
+mode: parallel
+max: 5
+triggers:
+  - trigger: state
+    id: ask
+    entity_id: !input valve
+    to: "open"
+    for: !input ask_after
+  - trigger: state
+    id: limit
+    entity_id: !input valve
+    to: "open"
+    for: !input hard_limit
+  - trigger: homeassistant
+    id: restart
+    event: start
+  - trigger: state
+    id: lost
+    entity_id: !input valve
+    from: "open"
+    to: "unavailable"
+    for: {minutes: 2}
+variables:
+  valve: !input valve
+  name: !input name
+  target: !input target
+  notify_service: !input notify_service
+actions:
+  - choose:
+      - conditions: "{{ trigger.id == 'lost' }}"
+        sequence:
+          - variables:
+              problem: "I lost contact with {{ name }} while it was running. Could you check it manually?"
+      - conditions: "{{ trigger.id == 'ask' }}"
+        sequence:
+          - condition: template
+            value_template: "{{ is_state(valve, 'open') }}"
+          - action: nina_proactive.ask_question
+            continue_on_error: true
+            data:
+              question: "{{ name[:1] | upper ~ name[1:] }} has been running a while. Should I shut it off?"
+              target: "{{ target }}"
+              priority: high
+              timeout: 20
+              answers:
+                - id: "yes"
+                  sentences: ["yes", "yes please", "go ahead", "shut it off", "turn it off"]
+                  reply: "Okay, shutting it off."
+                - id: "no"
+                  sentences: ["no", "not yet", "leave it running", "leave it on"]
+                  reply: "Okay. It will still shut off at the time limit."
+            response_variable: answer
+          - condition: template
+            value_template: "{{ (answer | default({})).get('status') == 'answered' and (answer | default({})).get('answer_id') == 'yes' }}"
+          - if: "{{ not is_state(valve, 'closed') }}"
+            then:
+              - action: valve.close_valve
+                continue_on_error: true
+                target: {entity_id: !input valve}
+          - wait_template: "{{ is_state(valve, 'closed') }}"
+            timeout: !input verify_timeout
+          - if: "{{ is_state(valve, 'closed') }}"
+            then:
+              - sequence: !input after_voice_close
+              - action: nina_proactive.announce
+                continue_on_error: true
+                data:
+                  message: "{{ name[:1] | upper ~ name[1:] }} now reports closed."
+                  target: "{{ target }}"
+                  notify: []
+              - stop: Closed
+          - variables:
+              problem: "I can't seem to shut off {{ name }}. Could you check it manually?"
+      - conditions: "{{ trigger.id in ['limit', 'restart'] }}"
+        sequence:
+          - if: "{{ trigger.id == 'restart' }}"
+            then:
+              - wait_template: "{{ states(valve) not in ['unknown', 'unavailable'] }}"
+                timeout: {minutes: 2}
+          - condition: template
+            value_template: "{{ is_state(valve, 'open') }}"
+          - action: valve.close_valve
+            continue_on_error: true
+            target: {entity_id: !input valve}
+          - wait_template: "{{ is_state(valve, 'closed') }}"
+            timeout: !input verify_timeout
+          - if: "{{ is_state(valve, 'closed') }}"
+            then:
+              - action: "{{ notify_service }}"
+                continue_on_error: true
+                data:
+                  title: Watchdog closed a valve
+                  message: "{{ name[:1] | upper ~ name[1:] }} hit its time limit and now reports closed."
+              - stop: Closed
+          - variables:
+              problem: "I can't seem to shut off {{ name }}. Could you check it manually?"
+  - condition: template
+    value_template: "{{ problem is defined }}"
+  - action: "{{ notify_service }}"
+    continue_on_error: true
+    data:
+      title: Valve needs attention
+      message: "{{ problem }}"
+      data: {ttl: 0, priority: high, channel: Nina critical, importance: high}
+  - action: nina_proactive.announce
+    continue_on_error: true
+    data:
+      message: "{{ problem }}"
+      priority: critical
+      notify: []
