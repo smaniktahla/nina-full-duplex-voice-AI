@@ -267,13 +267,17 @@ class Session:
     async def ask(self, question, interaction_id, timeout):
         """One proactive question (proactive.py): speak it with the mic ignored, then hear exactly one utterance, no wake word.
         Returns {"status": "heard", "transcript"} or timeout / cancelled / unavailable. The utterance never reaches the model."""
-        if self.question or self.notes.dictating() or self.stt.in_utt or self.stt.pending or self.user_buf \
+        # asleep, an utterance in progress is room noise being checked for the wake phrase, not someone talking to her
+        if self.question or self.notes.dictating() or (self.stt.in_utt and not self.sess.asleep) or self.stt.pending or self.user_buf \
                 or (self.llm_task and not self.llm_task.done()) or self.tts.speaking(self.now()):
             return {"status": "unavailable", "reason": "busy"}
         if self.closed or self.ws.closed:
             return {"status": "unavailable", "reason": "disconnected"}
         log("PROACTIVE ask id=%s chars=%d" % (interaction_id, len(question)))
         q = self.question = {"listening": False, "result": self.loop.create_future()}
+        # The household-name bias made a plain "yes" decode as something else (or nothing). Decode the answer unbiased, and do not
+        # bias toward the answer words either: that could turn noise into permission.
+        hotwords, self.stt.hotwords = self.stt.hotwords, None
         try:
             await self.announce(question, interaction_id)
             await asyncio.wait(list(self.tts_jobs), timeout=20) if self.tts_jobs else None
@@ -289,7 +293,7 @@ class Session:
                 await asyncio.wait([q["result"]], timeout=4)
             result = q["result"].result() if q["result"].done() else {"status": "timeout"}
         finally:
-            self.question = None
+            self.question, self.stt.hotwords = None, hotwords
             self.stt.reset_utt()
             self.stt.pending = []
             self.sync_listen_mode()
@@ -1360,7 +1364,7 @@ async def ws_handler(request):
     session.display_screen = route_screen.declared_screen(request.headers) if user and user["role"] == "service" else None
     session.dashboard_browser = route_screen.target(session.display_peer, screen=session.display_screen)
     tools_mod._timer_listeners.add(session.send)
-    endpoint_id = session.display_screen or session.display_peer
+    endpoint_id = proactive.endpoint_name(session.display_screen, session.display_peer)
     proactive.DISPATCHER.register(endpoint_id, session)
     try:
         await session.run()
