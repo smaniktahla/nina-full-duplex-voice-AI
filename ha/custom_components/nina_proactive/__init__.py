@@ -5,6 +5,7 @@ configuration.yaml:
       url: https://nina-host:8443
       token: !secret nina_proactive_token     # Nina's ~/.config/nina/proactive_token: may only use /api/proactive/
       cert_sha256: "<hex>"                    # pins Nina's self-signed certificate; or verify_ssl: false
+      notify: [mobile_app_example_phone]      # optional phone fallback, see fallback.py; a call may pass its own list
 
 Remove the block and this folder to back out. Safety automations must not depend on these actions succeeding.
 """
@@ -17,6 +18,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .client import NinaClient
+from .fallback import PhoneFallback
 
 DOMAIN = "nina_proactive"
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({
@@ -24,9 +26,11 @@ CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({
     vol.Required("token"): cv.string,
     vol.Optional("cert_sha256"): vol.Match(r"^[0-9a-fA-F:]{64,95}$"),
     vol.Optional("verify_ssl", default=True): cv.boolean,
+    vol.Optional("notify", default=list): vol.All(cv.ensure_list, [cv.string]),
 })}, extra=vol.ALLOW_EXTRA)
 
-COMMON = {vol.Optional("id"): cv.string, vol.Optional("test", default=False): cv.boolean}
+COMMON = {vol.Optional("id"): cv.string, vol.Optional("test", default=False): cv.boolean,
+          vol.Optional("notify"): vol.All(cv.ensure_list, [cv.string])}
 ANNOUNCE_SCHEMA = vol.Schema({
     **COMMON,
     vol.Required("message"): cv.string,
@@ -58,12 +62,17 @@ async def async_setup(hass: HomeAssistant, config) -> bool:
         ssl = conf["verify_ssl"]
     client = NinaClient(async_get_clientsession(hass), conf["url"], conf["token"], ssl)
 
+    async def push(service, message):
+        await hass.services.async_call("notify", service, message, blocking=True)
+
+    phones = PhoneFallback(push, conf["notify"])
+
     async def announce(call: ServiceCall):
-        reply = await client.announce(call.data)
+        reply = await phones.deliver("announce", call.data, client.announce)
         return reply if call.return_response else None
 
     async def ask_question(call: ServiceCall):
-        reply = await client.ask(call.data)
+        reply = await phones.deliver("ask", call.data, client.ask)
         return reply if call.return_response else None
 
     hass.services.async_register(DOMAIN, "announce", announce, schema=ANNOUNCE_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
