@@ -42,3 +42,22 @@ def test_collapse_loops_caps_repeats():
     assert collapse_loops(w) == "what's my agenda for a f***ing f***ing f***ing".split()
     assert collapse_loops("no no no".split()) == ["no", "no", "no"]
     assert collapse_loops("what is the weather".split()) == "what is the weather".split()
+
+
+def test_activity_counts_only_awake_sessions():
+    import activity
+
+    class S:
+        def __init__(self, state, tasks=(), jobs=()):
+            self.sess = type("M", (), {"state": state, "pending_tasks": lambda self: list(tasks)})()
+            self.jobs = list(jobs)
+    a, b, c, d = S("DORMANT"), S("ACTIVE"), S("DORMANT", tasks=[1]), S("DORMANT", jobs=[1])
+    for s in (a, b, c, d):
+        activity.register(s)
+    try:
+        assert activity.snapshot() == {"clients": 4, "busy": 3}
+        assert activity.busy(object()) is True                       # unknown shape counts as busy: never deploy over a doubt
+    finally:
+        for s in (a, b, c, d):
+            activity.unregister(s)
+    assert activity.snapshot() == {"clients": 0, "busy": 0}

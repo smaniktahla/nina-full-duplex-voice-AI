@@ -47,6 +47,7 @@ import vision  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
 import frigate_vision  # noqa: E402
+import activity  # noqa: E402
 import route_screen  # noqa: E402
 import auth  # noqa: E402
 import proactive  # noqa: E402
@@ -1387,12 +1388,14 @@ async def ws_handler(request):
     session.display_screen = route_screen.declared_screen(request.headers) if user and user["role"] == "service" else None
     session.dashboard_browser = route_screen.target(session.display_peer, screen=session.display_screen)
     tools_mod._timer_listeners.add(session.send)
+    activity.register(session)
     endpoint_id = proactive.endpoint_name(session.display_screen, session.display_peer)
     proactive.DISPATCHER.register(endpoint_id, session)
     try:
         await session.run()
     finally:
         tools_mod._timer_listeners.discard(session.send)
+        activity.unregister(session)
         proactive.DISPATCHER.unregister(endpoint_id, session)
     log("client disconnected", request.remote)
     return ws
@@ -1508,6 +1511,7 @@ def main():
         setup_web.add_routes(app)
     except Exception as e:                                          # noqa: BLE001
         log("setup wizard unavailable:", repr(e)[:100])
+    activity.add_routes(app)                                       # /api/activity: busy-vs-asleep counts, used by the auto-deploy timer
     app.router.add_get("/ws", ws_handler)
     ctx = None
     cert, key = os.path.join(HERE, "cert.pem"), os.path.join(HERE, "key.pem")

@@ -1,0 +1,9 @@
+[Unit]
+Description=Nina: deploy origin/main to the live voice server if CI is green and nobody is using it
+
+[Service]
+Type=oneshot
+# runs the copy that ships in the live release (scripts/auto_deploy.sh); kill switch: touch ~/.local/share/nina/autodeploy.off
+ExecStart=%h/nina-current/scripts/auto_deploy.sh
+StandardOutput=append:%h/.local/share/nina/autodeploy.log
+StandardError=append:%h/.local/share/nina/autodeploy.log
