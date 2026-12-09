@@ -20,6 +20,7 @@ small{color:var(--mut)}pre{background:var(--bg);border:1px solid var(--line);bor
 <p class="lead">Connections first. Nothing is saved until you press <b>Review changes</b> and then <b>Save</b>. Settings live in private files on this machine, never in the repository; secrets are write-only here.</p>
 <div id="cards"></div>
 <div id="home"></div>
+<div id="system"></div>
 <div class="card"><h2>Review and save</h2>
   <div class="row"><button id="rev">Review changes</button><button id="save" disabled>Save</button></div>
   <pre id="diff" hidden></pre><div id="out" class="res"></div>
@@ -57,7 +58,7 @@ $("rev").onclick=async()=>{const r=await api("/api/setup/preview",collect()),o=$
 $("save").onclick=async()=>{const r=await api("/api/setup/apply",collect()),o=$("out");$("save").disabled=true;
  if(!r.ok){o.className="res bad";o.textContent=Object.entries(r.errors||{}).map(([k,m])=>k+": "+m).join("; ")||"Save failed";return}
  o.className="res ok";o.textContent="Saved. Backups: "+(r.backups.length?r.backups.join(", "):"none (new files)")+". The voice server must be restarted to use the new settings (deploy/restart is a separate, deliberate step).";
- S=await api("/api/setup/state");build();buildHome()};
+ S=await api("/api/setup/state");build();buildHome();buildSystem()};
 
 // ---------------------------------------------------------------- Phase 2: Home Assistant things (pickers fed by /api/setup/discover)
 let discMsg="";const getters={};let D={calendars:[],weather:[],forecast_sensors:[],browser_paths:[],scripts:[],devices:[],phones:[]};
@@ -113,5 +114,22 @@ function buildHome(){const V=S.values;$("home").textContent="";getters.__any=1;
  const lx=put(c,"Needle lexicon (ssh-alias:/path/lexicon.json)",Object.assign(document.createElement("input"),{value:V.ha_lexicon_ssh||""}));getters.ha_lexicon_ssh=()=>lx.value}
 const _collect=collect;
 collect=function(){const r=_collect();for(const k in getters){if(k!=="__any")r.values[k]=getters[k]()}return r};
-(async()=>{S=await api("/api/setup/state");build();buildHome()})();
+
+// ---------------------------------------------------------------- Phase 3: runtime flags + read-only system check (fixes are shown as commands, never run from here)
+const flagIn={};
+function buildSystem(){const root=$("system");root.textContent="";
+ let c=mk("div",null,"card");c.appendChild(mk("h2","Runtime flags"));c.appendChild(mk("small","Saved to the private env file. Blank = leave as is (the default shown is used when unset)."));
+ for(const k of Object.keys(S.flag_info)){const info=S.flag_info[k],ch=S.flag_choices[k],l=mk("label",info.label+" ["+k+"]");let i;
+  if(ch){i=document.createElement("select");i.appendChild(new Option("(default: "+info.default+")",""));for(const o of ch)i.appendChild(new Option(o,o))}else{i=document.createElement("input");i.placeholder="default "+info.default}
+  i.value=S.flags[k]||"";flagIn[k]=i;l.appendChild(i);c.appendChild(l)}
+ root.appendChild(c);
+ c=mk("div",null,"card");c.appendChild(mk("h2","System check"));const row=mk("div",null,"row"),b=mk("button","Run check","ghost"),r=mk("span",null,"res"),list=mk("div",null,"map");
+ b.type="button";row.append(b,r);c.append(row,list);root.appendChild(c);
+ b.onclick=async()=>{r.className="res";r.textContent="checking...";list.textContent="";const d=await api("/api/setup/doctor");
+  r.className="res "+(d.overall==="ok"?"ok":"bad");r.textContent=d.overall==="ok"?"All good.":"Needs attention.";
+  for(const x of d.checks){const e=mk("div");const t=mk("span",(x.status==="ok"?"OK  ":x.status==="warn"?"WARN  ":"FAIL  ")+x.label+": ","res "+(x.status==="ok"?"ok":"bad"));e.append(t,document.createTextNode(x.detail));
+   if(x.fix){const p=mk("pre",x.fix);e.appendChild(p)}list.appendChild(e)}}}
+const _collect2=collect;
+collect=function(){const r=_collect2();for(const k in flagIn){if(flagIn[k].value.trim())r.env[k]=flagIn[k].value.trim()}return r};
+(async()=>{S=await api("/api/setup/state");build();buildHome();buildSystem()})();
 </script></main></body></html>
