@@ -1,0 +1,88 @@
+blueprint:
+  name: "Nina: bedtime check"
+  description: >-
+    At a set time, if chosen devices are still on, Nina asks whether to turn them off. Yes, no, or later (asked once more).
+    Only a clear yes turns anything off, and the result is read back from device states.
+  domain: automation
+  input:
+    at:
+      name: Time
+      selector: {time: {}}
+    devices:
+      name: Devices that should be off
+      selector: {entity: {multiple: true, domain: [light, switch, fan, media_player]}}
+    target:
+      name: Nina endpoint
+      default: any
+      selector: {text: {}}
+    later_delay:
+      name: How long "later" waits
+      default: {minutes: 20}
+      selector: {duration: {}}
+    verify_delay:
+      name: Wait before checking the devices
+      default: {seconds: 15}
+      selector: {duration: {}}
+
+mode: single
+triggers:
+  - trigger: time
+    at: !input at
+variables:
+  devices: !input devices
+  target: !input target
+actions:
+  - repeat:
+      while:
+        - condition: template
+          value_template: "{{ repeat.index == 1 or (repeat.index == 2 and (answer | default({})).get('answer_id') == 'later') }}"
+      sequence:
+        - if: "{{ repeat.index == 2 }}"
+          then:
+            - delay: !input later_delay
+        - variables:
+            names: >-
+              {{ expand(devices) | selectattr('state', 'in', ['on', 'playing', 'paused']) | map(attribute='name') | list }}
+        - if: "{{ names | count == 0 }}"
+          then:
+            - stop: Nothing is on
+        - action: nina_proactive.ask_question
+          continue_on_error: true
+          data:
+            question: >-
+              {{ (names[:3] | join(', ')) ~ (' and ' ~ (names | count - 3) ~ ' more' if names | count > 3 else '') }}
+              {{ 'is' if names | count == 1 else 'are' }} still on. Should I turn {{ 'it' if names | count == 1 else 'them' }} off?
+            target: "{{ target }}"
+            timeout: 20
+            notify: []
+            answers:
+              - id: "yes"
+                sentences: ["yes", "yes please", "go ahead", "turn them off", "turn it off", "sure"]
+                reply: "Okay, one moment."
+              - id: "no"
+                sentences: ["no", "no thanks", "leave them on", "leave it on", "leave them", "leave it"]
+                reply: "Okay, leaving them."
+              - id: "later"
+                sentences: ["later", "not yet", "ask me later", "remind me later"]
+                reply: "{{ 'Okay, I will ask once more later.' if repeat.index == 1 else 'Okay, leaving them for tonight.' }}"
+          response_variable: answer
+  - if: "{{ (answer | default({})).get('status') == 'answered' and (answer | default({})).get('answer_id') == 'yes' }}"
+    then:
+      - variables:
+          to_turn_off: "{{ expand(devices) | selectattr('state', 'in', ['on', 'playing', 'paused']) | map(attribute='entity_id') | list }}"
+      - if: "{{ to_turn_off | count > 0 }}"
+        then:
+          - action: homeassistant.turn_off
+            continue_on_error: true
+            target:
+              entity_id: "{{ to_turn_off }}"
+          - delay: !input verify_delay
+      - variables:
+          left: "{{ expand(devices) | selectattr('state', 'in', ['on', 'playing', 'paused', 'unavailable']) | map(attribute='name') | list }}"
+      - action: nina_proactive.announce
+        continue_on_error: true
+        data:
+          message: >-
+            {{ "They all report off." if left | count == 0 else "I couldn't confirm these are off: " ~ left | join(', ') ~ "." }}
+          target: "{{ target }}"
+          notify: []

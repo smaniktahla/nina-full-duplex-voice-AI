@@ -38,3 +38,12 @@ Example (act only on an explicit yes, then verify the state yourself):
     - action: light.turn_off
       target: {entity_id: light.example}
 ```
+
+## Reference automations (blueprints)
+
+Copy `blueprints/automation/nina_proactive/` into HA's `config/blueprints/automation/`, then create automations from them.
+Entity ids and times stay in your Home Assistant, not in this repo.
+
+- **bedtime**: asks about devices still on. Yes / no / later (once). No phone pushes.
+- **valve_watchdog**: asks after a while, closes at a hard limit without asking, checks the reported state, and calls `notify`
+  directly on failure. Keep any existing safety automation; this is not a replacement for a mechanical float valve.
