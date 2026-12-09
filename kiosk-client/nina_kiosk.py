@@ -350,11 +350,11 @@ class ScreenWake:
     def __init__(self, url, min_gap_s=3.0):
         self.url = url or ""
         self.min_gap_s = min_gap_s
-        self._last = 0.0
+        self._last = None                      # monotonic() can be small right after boot, so 0.0 would rate-limit the first ping
 
     def ping(self, force=False):
         now = time.monotonic()
-        if not self.url or (not force and now - self._last < self.min_gap_s):
+        if not self.url or (not force and self._last is not None and now - self._last < self.min_gap_s):
             return False
         self._last = now
         threading.Thread(target=self._get, daemon=True).start()
