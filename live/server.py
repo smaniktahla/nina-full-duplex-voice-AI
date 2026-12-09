@@ -40,6 +40,7 @@ from stt_stream import StreamingSTT                           # noqa: E402
 import wake_diag                                                                         # noqa: E402
 from wake import PHRASE_WAKE, WAKE_TOKENS, WORDS as WAKE_WORDS, WakeDetector            # noqa: E402
 import responder                                                                         # noqa: E402
+import awake_wake                                                                         # noqa: E402
 from needle_voice import navigation_ops, random_ops                               # noqa: E402
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
@@ -338,6 +339,17 @@ class Session:
         if kind == "speech_start":
             return
         if kind == "final":
+            if self.phrase_mode and self.state != "SPEAKING":
+                # "Hey Nina" while already awake (IDLE after a quiet spell, or ACTIVE): code engages the session instead of leaving it to the reply model
+                w = awake_wake.classify(text, PHRASE_WAKE[self.sess.cfg.wake_word], WAKE_TOKENS)
+                if w:
+                    log("(wake phrase while awake: %s)" % w)
+                    asyncio.ensure_future(self.activate("wake_phrase"))              # IDLE -> ACTIVE; ACTIVE: restarts the inactivity clock
+                    if w == "bare":
+                        self.stt.pending, self.user_buf = [], ""                      # greet() stays quiet if the user "already started talking"
+                        self.stt.reset_utt()
+                        asyncio.ensure_future(self.greet())
+                        return
             if self.dashboard_browser and text.strip() and not self.notes.dictating():
                 self.dashboard_task = asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
@@ -828,6 +840,17 @@ class Session:
             self.notes.capture("user", said)
             self.pol.commit(said, said, "", "silent")
             self.start_tool("media", said)
+            return
+        if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
+                and tools_mod.claim(self.user_buf, offered=self.route_offer_fresh()) == "weather"):
+            # a finished weather question: a read-only lookup by code, the day read from the words. The tick model scored "What's the weather tomorrow?"
+            # as silence (p_s 0.56 -> 0.94) and nothing was answered, twice in one evening.
+            said, self.user_buf = self.user_buf, ""
+            log("   (weather request %r: starting @weather)" % said[:80])
+            self.sess.add_turn("user", said)
+            self.notes.capture("user", said)
+            self.pol.commit(said, said, "", "silent")
+            self.run_tool_call("weather", claims.weather_when(said))
             return
         if self.answer_open and text and not is_backchannel(text):
             self.answer_open = False
