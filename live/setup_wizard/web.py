@@ -1,7 +1,7 @@
 """Routes for the setup wizard. Admin-only: auth.ADMIN_ONLY covers /setup and /api/setup."""
 import os
 from aiohttp import web
-from . import core, probes
+from . import core, discover, probes
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -44,7 +44,25 @@ async def probe(request):
     return web.json_response(await probes.run(session, name, b.get("values") or {}, b.get("env") or {}))
 
 
+async def discover_(request):
+    b = await request.json()
+    clean, errors = core.validate({"ha_url": (b.get("values") or {}).get("ha_url", core.effective()["ha_url"])})
+    tok = probes._secret(b.get("env") or {}, "HA_TOKEN")
+    if errors or not tok:
+        return web.json_response({"error": "set a valid Home Assistant URL and token first"}, status=400)
+    session = request.app.get("http")
+    try:
+        if session is None:
+            import aiohttp
+            async with aiohttp.ClientSession() as s:
+                return web.json_response(await discover.fetch(s, clean["ha_url"], tok))
+        return web.json_response(await discover.fetch(session, clean["ha_url"], tok))
+    except Exception as e:                                           # noqa: BLE001
+        return web.json_response({"error": str(e)[:160]}, status=502)
+
+
 def add_routes(app):
+    app.router.add_post("/api/setup/discover", discover_)
     app.router.add_get("/setup", page)
     app.router.add_get("/api/setup/state", get_state)
     app.router.add_post("/api/setup/preview", preview)
