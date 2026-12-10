@@ -1,7 +1,7 @@
 """Routes for the setup wizard. Admin-only: auth.ADMIN_ONLY covers /setup and /api/setup."""
 import os
 from aiohttp import web
-from . import core, discover, probes
+from . import core, discover, doctor, probes
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -61,7 +61,17 @@ async def discover_(request):
         return web.json_response({"error": str(e)[:160]}, status=502)
 
 
+async def doctor_(request):
+    session = request.app.get("http")
+    if session is None:
+        import aiohttp
+        async with aiohttp.ClientSession() as s:
+            return web.json_response(await doctor.run_all(s))
+    return web.json_response(await doctor.run_all(session))
+
+
 def add_routes(app):
+    app.router.add_get("/api/setup/doctor", doctor_)
     app.router.add_post("/api/setup/discover", discover_)
     app.router.add_get("/setup", page)
     app.router.add_get("/api/setup/state", get_state)
