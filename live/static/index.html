@@ -343,7 +343,7 @@ function renderUsers(us){$('ulist').innerHTML='';us.forEach(u=>{const row=docume
   $('ulist').appendChild(row)})}
 async function authInit(){try{const j=await (await fetch('/api/auth/me')).json();if(!j.user){location.replace('/login');return}me=j.user;
   $('whoami').textContent=me.name;$('acct').textContent='Signed in as '+me.name+' ('+me.role+')';
-  if(me.role==='admin'){$('usr').hidden=false;$('enr').hidden=false;erefresh();ecfgload();const r=await fetch('/api/users');if(r.ok)renderUsers((await r.json()).users)}}catch(e){}}
+  if(me.role==='admin'){$('usr').hidden=false;$('enr').hidden=false;erefresh();ecfgload();if(location.hash==='#enr')$('enr').scrollIntoView();const r=await fetch('/api/users');if(r.ok)renderUsers((await r.json()).users)}}catch(e){}}
 $('signout').onclick=async()=>{await fetch('/api/auth/logout',{method:'POST',headers:{'X-Nina-CSRF':'1'}});location.replace('/login')};
 $('nadd').onclick=async()=>{const r=await post('/api/users/add',{username:$('nu').value,password:$('np').value,role:$('nr').value});if(r.ok){$('nu').value=$('np').value='';$('umsg').textContent=' Added.';renderUsers(r.j.users)}else $('umsg').textContent=' '+(r.j.error||'failed')};
 $('pwbtn').onclick=async()=>{const r=await post('/api/auth/password',{current:$('pwcur').value,new:$('pwnew').value});$('pwmsg').textContent=r.ok?' Password changed.':' '+(r.j.error||'failed');if(r.ok)$('pwcur').value=$('pwnew').value=''};

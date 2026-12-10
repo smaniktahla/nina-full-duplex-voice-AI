@@ -237,3 +237,25 @@ def test_doctor_route_admin_only():
             r = await c.get("/api/setup/doctor")
             assert r.status == 200 and "checks" in await r.json()
     asyncio.run(go())
+
+
+def test_speakers_status_is_read_only_and_admin_only(tmp_path, monkeypatch):
+    reset()
+    monkeypatch.setenv("SPEAKER_DIR", str(tmp_path / "sp"))
+    import importlib
+    from speaker_id import store
+    monkeypatch.setattr(store, "ROOT", str(tmp_path / "sp"))
+    store.init()
+    open(os.path.join(store.ROOT, "profiles", "amy.json"), "w").write(json.dumps(
+        {"speaker_id": "amy", "display_name": "Amy", "role": "adult", "enrollment_samples": 7}))
+    async def go():
+        async with TestClient(TestServer(_app())) as c:
+            assert (await c.get("/api/setup/speakers")).status == 401
+            await _login_as(c, "bob", "user")
+            assert (await c.get("/api/setup/speakers")).status == 403
+            await _login_as(c, "amy", "admin")
+            r = await c.get("/api/setup/speakers")
+            j = await r.json()
+            assert r.status == 200 and j["profiles"] == [{"id": "amy", "name": "Amy", "role": "adult", "samples": 7}]
+            assert set(j) == {"enabled", "python_ok", "python", "profiles", "pending", "audio_dir"}
+    asyncio.run(go())
