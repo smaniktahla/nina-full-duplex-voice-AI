@@ -604,6 +604,7 @@ class Session:
                              tools_mod.team_request(self.http, g) if k == "team" else
                              tools_mod.random_request(self.http, g) if k == "random" else
                              tools_mod.media_request(self.http, g) if k == "media" else
+                             tools_mod.meal_request(self.http, g) if k == "meal" else
                              self.route_display(g) if k == "display" else
                              self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
@@ -626,7 +627,7 @@ class Session:
                 j["told"] = True
                 self.sess.task_told(j["id"])
                 return
-            if j["kind"] in ("schedule", "team", "dashboard_weather", "calendar_eta"):
+            if j["kind"] in ("schedule", "team", "dashboard_weather", "calendar_eta", "meal"):
                 # a read-back / confirmation is spoken exactly as code wrote it: the reply model must not paraphrase a time, title or calendar
                 j["told"] = True
                 self.sess.task_told(j["id"])
@@ -840,6 +841,16 @@ class Session:
             self.notes.capture("user", said)
             self.pol.commit(said, said, "", "silent")
             self.start_tool("media", said)
+            return
+        if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
+                and tools_mod.meal_owns(self.user_buf)):
+            # "what should I cook": which recipe gets suggested is decided by Tandoor data, not the model.
+            said, self.user_buf = self.user_buf, ""
+            log("   (meal request %r: starting @meal)" % said[:80])
+            self.sess.add_turn("user", said)
+            self.notes.capture("user", said)
+            self.pol.commit(said, said, "", "silent")
+            self.start_tool("meal", said)
             return
         if (not text and self.user_buf and silent_ms >= CFG["tick_ms"] and not self.stt.in_utt and not self.stt.pending
                 and tools_mod.claim(self.user_buf, offered=self.route_offer_fresh()) == "weather"):

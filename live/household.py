@@ -48,6 +48,11 @@ DEFAULTS = {
     "frigate_journal_labels": ["person", "dog", "car", "truck", "cat"],
     "world_cameras": {},                        # world model (live/world/): {"Camera_Id": "place name"} allow-list; empty = off. Cameras in frigate_hidden are always excluded
     "timezone": "America/New_York",             # note dates/times are written in this zone
+    "tandoor_url": "",                          # Tandoor base URL, e.g. https://tandoor.example.com; empty = meal suggestions off (see live/tandoor.py)
+    "tandoor_token": "",                         # Tandoor AccessToken ("tda_...", Settings -> API or /api-token-auth/); a dedicated account, not yours, is recommended
+    "tandoor_dinner_keyword": "dinner",          # the Tandoor keyword/tag that marks a recipe eligible for Nina to suggest
+    "meal_state_path": "~/.local/share/nina/meal_state.json",   # today's suggestion, for the evening follow-up (live/ops/meal_schedule.py); private, never in the repo
+    "meal_kiosk_endpoint": "",                   # proactive.py endpoint id/alias the suggestion and follow-up questions are spoken to; empty = every connected endpoint
 }
 
 

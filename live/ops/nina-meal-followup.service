@@ -1,0 +1,9 @@
+[Unit]
+Description=Nina: ask about tonight's suggested dinner and log the answers to Tandoor (live/ops/meal_schedule.py followup)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/home/salil/venvs/duplex-live/bin/python %h/nina-current/live/ops/meal_schedule.py followup
+StandardOutput=append:%h/.local/share/nina/meal.log
+StandardError=append:%h/.local/share/nina/meal.log

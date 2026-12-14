@@ -1,0 +1,10 @@
+[Unit]
+Description=Nina: pick and speak today's dinner suggestion (live/ops/meal_schedule.py suggest)
+After=network-online.target
+
+[Service]
+Type=oneshot
+# nina-current is the deploy symlink to the live checkout (see nina-voice.service); same venv the voice server runs on.
+ExecStart=/home/salil/venvs/duplex-live/bin/python %h/nina-current/live/ops/meal_schedule.py suggest
+StandardOutput=append:%h/.local/share/nina/meal.log
+StandardError=append:%h/.local/share/nina/meal.log
