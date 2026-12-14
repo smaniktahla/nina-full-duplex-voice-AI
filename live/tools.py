@@ -381,6 +381,21 @@ def nav_owns(text):
     return nav_configured() and nav.owns(text, route_store())
 
 
+def meal_configured():
+    import tandoor
+    return tandoor.configured()
+
+
+def meal_owns(text):
+    import meal_ops
+    return meal_configured() and meal_ops.owns(text)
+
+
+async def meal_request(http, text):
+    import meal_ops
+    return await meal_ops.request(http, text)
+
+
 async def _calendar_events(http, start, end):
     """Timed and all-day events from every household calendar between two datetimes, as calendar_ops.Event (empty if HA cannot be reached)."""
     from needle_voice import calendar_ops

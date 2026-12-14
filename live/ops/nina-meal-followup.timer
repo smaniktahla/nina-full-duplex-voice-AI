@@ -1,0 +1,9 @@
+[Unit]
+Description=Fire nina-meal-followup.service daily at 7:30pm (local time)
+
+[Timer]
+OnCalendar=*-*-* 19:30:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -28,5 +28,9 @@
   "schedule": {"calendars": {"alex": "calendar.alex_example", "family": "calendar.family"},
                "labels": {"calendar.alex_example": "Alex's calendar", "calendar.family": "the Family calendar"},
                "speaker_calendars": {"alex": "calendar.alex_example"}, "default_calendar": "alex"},
-  "timezone": "America/New_York"
+  "timezone": "America/New_York",
+  "tandoor_url": "https://<tandoor-host>",
+  "tandoor_token": "<Tandoor AccessToken, tda_...; a dedicated service account is recommended>",
+  "tandoor_dinner_keyword": "dinner",
+  "meal_kiosk_endpoint": "<proactive.py endpoint id/alias to speak meal suggestions and follow-up questions to>"
 }
