@@ -607,7 +607,7 @@ class Session:
                              self.route_display(g) if k == "display" else
                              self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
-                             vision.describe(self.http) if k == "vision" else
+                             vision.describe(self.http, proactive.endpoint_name(self.display_screen, self.display_peer)) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
                              camera_screen.answer(self.http, self.display_peer, g, self.display_screen) if k == "frigate" else
                              self.schedule_turn(g) if k == "schedule" else
