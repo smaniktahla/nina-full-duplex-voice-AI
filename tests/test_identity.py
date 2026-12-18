@@ -102,3 +102,11 @@ def test_reply_waits_briefly_and_drops_stale_evidence():
         assert await ident(s) == ("", "unknown")
 
     asyncio.run(run())
+
+
+def test_duplicate_photos_of_one_person_do_not_beat_themselves():
+    import face_identity
+    face = [{"subject": "alex", "similarity": 0.87}, {"subject": "Alex", "similarity": 0.87}, {"subject": "sam", "similarity": 0.3}]
+    assert face_identity.confirmed_candidate([face]) == "alex"
+    face.append({"subject": "kim", "similarity": 0.82})
+    assert face_identity.confirmed_candidate([face]) is None          # a different person that close still blocks

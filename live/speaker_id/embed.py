@@ -22,12 +22,15 @@ def _load():
 
 
 def voiced_ms(x: np.ndarray, frame_ms=20, thresh=0.01) -> int:
-    """Rough voiced duration: frames whose RMS exceeds thresh (float32 in [-1,1])."""
+    """Rough voiced duration: frames whose RMS stands above the clip's noise floor (float32 in [-1,1]). `thresh` is the most
+    that is ever required, so a quiet mic isn't rejected for level alone and no clip is judged more strictly than before."""
     n = int(SR * frame_ms / 1000)
     if len(x) < n:
         return 0
     f = x[: len(x) // n * n].reshape(-1, n)
-    return int((np.sqrt((f ** 2).mean(1)) > thresh).sum() * frame_ms)
+    rms = np.sqrt((f ** 2).mean(1))
+    gate = min(thresh, max(0.004, float(np.percentile(rms, 10)) * 1.6))
+    return int((rms > gate).sum() * frame_ms)
 
 
 def clip_quality(x: np.ndarray, frame_ms=20) -> dict:
