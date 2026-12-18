@@ -512,8 +512,9 @@ class Session:
     async def respond(self, gen, rid, user_said):
         t0 = time.perf_counter()
         me = asyncio.current_task()
+        note = "\n".join(x for x in (self.note_once, responder.speaker_note(await self.speaker_name())) if x)
         prompt = responder.build_prompt(chat, THINK_PREFIX, responder.persona(load_facts()), self.convo, user_said or "(the user said something unclear)",
-                                        self.note_once)
+                                        note)
         body = {"prompt": prompt, "n_predict": 120, "temperature": 0.4, "cache_prompt": True, "stream": True, "stop": ["<|im_end|>"]}
         if self.sh.voice_slot >= 0:
             body["id_slot"] = self.sh.voice_slot
@@ -1220,8 +1221,18 @@ class Session:
         self.set_state("SPEAKING")
         await self.send(t="assistant", text=msg)
 
+    async def speaker_name(self, wait_s=0.6):
+        """Display name of whoever said the latest spoken utterance, or "" (unknown, ambiguous, typed, stale or too slow)."""
+        task = getattr(self, "spk_task", None)
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=wait_s)                      # asyncio.wait never cancels the labelling
+        spk = getattr(self, "spk", None)
+        if not spk or self.now() / 1000 - spk["t"] >= 30:
+            return ""
+        return spk.get("name", "")
+
     async def label_speaker(self, uid, audio):
-        """Who said utterance `uid`? Evidence for the transcript label only (no routing, no permissions); never delays the reply."""
+        """Who said utterance `uid`? Evidence for the transcript label and the reply prompt only (no routing, no permissions)."""
         sp = getattr(self.sh, "speaker", None)
         self.spk = None                                                      # the previous utterance's speaker never answers for this one
         if sp is None or not sp.enabled():
@@ -1231,7 +1242,7 @@ class Session:
             return
         log("SPEAKER utt %d: %s %s score=%.2f margin=%.2f" % (uid, r["status"], r.get("speaker_id") or "-", r["score"], r["margin"]))
         if r["status"] == "identified" and r.get("speaker_id"):
-            self.spk = {"id": r["speaker_id"], "t": self.now() / 1000}
+            self.spk = {"id": r["speaker_id"], "name": r.get("name") or "", "t": self.now() / 1000}
         await self.send(t="speaker", id=uid, status=r["status"], name=r.get("name"), score=r["score"], margin=r["margin"])
 
     async def greet(self):
@@ -1354,6 +1365,7 @@ class Session:
                         await self.dismiss()
                     elif m.get("t") == "text" and m.get("text", "").strip():       # typed input: same path as recognised speech
                         self.dashboard_task = None
+                        self.spk = self.spk_task = None                                 # typed words have no voice: never borrow the last speaker
                         await self.activate("typed")
                         self.camera_request = self.camera_intent(m["text"])
                         self.stt.pending += m["text"].split()
