@@ -3,11 +3,9 @@
 Each signal (voice, face, weak face, spoken introduction, answer to "Are you X?") is kept with its strength and age. Consistent
 observations strengthen a name, other names and corrections weaken it, everything fades, and the whole belief is dropped when the
 interaction ends. This is information for the conversation only: it never grants permissions, and nothing here is a profile.
-Facts heard while the identity is not established are kept apart, attributed to the interaction. See docs/identity.md."""
-import json
-import os
+People are keyed by their stable id in the shared records (world/records.py) when the name resolves, else by the name. The same
+ids carry what they said. Facts heard while the identity is not established stay held against the interaction. See docs/identity.md."""
 import re
-import time
 import uuid
 
 # source -> (strength of one observation, most that repeating it can reach, half-life in seconds)
@@ -18,8 +16,6 @@ IDLE_RESET_S = 120              # silence this long: the next words may be someo
 ESTABLISHED, LIKELY, TENTATIVE = 0.8, 0.5, 0.2
 NOT_NAMES = {"a", "an", "the", "so", "not", "just", "also", "going", "here", "fine", "good", "back", "sorry", "what", "that", "it"}
 PERSONAL = re.compile(r"\b(i|i'm|im|i've|my|me|mine|user|user's|speaker|speaker's)\b", re.I)
-KEEP_DAYS, KEEP_N = 30, 60
-STORE = os.path.expanduser(os.environ.get("NINA_PROVISIONAL_FILE", "~/.local/share/nina/provisional_memories.json"))
 
 
 def clean(name):
@@ -27,7 +23,9 @@ def clean(name):
 
 
 class Belief:
-    def __init__(self, known=()):
+    def __init__(self, known=(), records=None):
+        self.records, self.screen = records, ""
+        known = list(known) + (self._safe(records.names) or [] if records else [])
         self.known = {n.casefold(): n for n in (clean(k) for k in known) if n}
         self.interaction = uuid.uuid4().hex[:12]
         self.signals = {}           # name.casefold() -> {source: (value, t)}
@@ -37,13 +35,29 @@ class Belief:
         self.asked_ever = set()
         self.last_heard = None
 
+    def _safe(self, call, *args):
+        """Records are a memory aid: a full disk or locked database must not cost a voice turn."""
+        try:
+            return call(*args)
+        except Exception as error:                                          # noqa: BLE001
+            print("records unavailable:", type(error).__name__, flush=True)
+            return None
+
+    def person(self, name):
+        """(key, entity id or None, display name) for a name."""
+        name = clean(name)
+        hit = self._safe(self.records.resolve, name) if self.records and name else None
+        if hit:
+            return hit[0], hit[0], hit[1]
+        key = name.casefold()
+        return key, None, self.known.get(key) or name[:1].upper() + name[1:]
+
     def _value(self, key, source, t):
         value, then = self.signals.get(key, {}).get(source, (0.0, t))
         return value * 0.5 ** (max(0.0, t - then) / SIGNALS[source][2])
 
     def observe(self, source, name, t):
-        name = clean(name)
-        key = name.casefold()
+        key, entity, shown = self.person(name)
         if not key:
             return
         if source in ("intro", "confirm"):
@@ -57,11 +71,16 @@ class Belief:
                 for s in sources:
                     sources[s] = (self._value(other, s, t) * (1 - weight * step), sources[s][1])
         value = 1 - (1 - self._value(key, source, t)) * (1 - step)
-        self.shown[key] = self.known.get(key) or name[:1].upper() + name[1:]
+        self.shown[key] = shown
         self.signals.setdefault(key, {})[source] = (min(cap, value), t)
+        if self.records:
+            self._safe(self.records.evidence, self.interaction, self.screen, source, entity, shown, step, SIGNALS[source][2])
+            a = self.assess(t)
+            self._safe(self.records.belief, self.interaction, self.screen, self.person(a["name"])[1], a["name"], a["level"],
+                       a["score"], IDLE_RESET_S)
 
     def deny(self, name, t):
-        key = clean(name).casefold()
+        key = self.person(name)[0]
         if key:
             self.signals.pop(key, None)
             self.denied.add(key)
@@ -101,7 +120,7 @@ class Belief:
             key, when = self.asked
             self.asked = None                                               # only the very next words answer the question
             if t - when < 45 and re.match(r"(yes|yeah|yep|yup|correct|that's me|that's right|i am|it is)\b", said):
-                self.observe("confirm", self.shown.get(key, key), t)
+                self.observe("confirm", self.shown.get(key) or self.known.get(key, key), t)
             elif t - when < 45 and re.match(r"(no|nope)\b", said):
                 self.deny(key, t)
         for m in re.finditer(r"\b(?:i'm not|i am not|my name is not|my name isn't|this is not|this isn't) (\w+)", said):
@@ -118,9 +137,10 @@ class Belief:
 
     def nina_said(self, text, t):
         m = re.search(r"\bare you (\w+)\s*\?", text or "", re.I)
-        if m and (m.group(1).casefold() in self.shown or m.group(1).casefold() in self.known):
-            self.asked = (m.group(1).casefold(), t)
-            self.asked_ever.add(m.group(1).casefold())
+        key = self.person(m.group(1))[0] if m else ""
+        if m and (key in self.shown or m.group(1).casefold() in self.known):
+            self.asked = (key, t)
+            self.asked_ever.add(key)
 
     def note(self, t):
         """The line the reply model is given, or "" when there is nothing to say."""
@@ -140,7 +160,7 @@ class Belief:
         else:
             how = "the person speaking might be %s. Do not use the name unprompted" % name
         if a["level"] != "established":
-            if name.casefold() in self.asked_ever:
+            if self.person(name)[0] in self.asked_ever:
                 how += ". You already asked whether they are %s; do not ask again" % name
             else:
                 how += (". Ask 'Are you %s?' only if the answer really depends on who they are (their calendar, their things, personal "
@@ -154,42 +174,42 @@ def is_personal(fact, known=()):
     return bool(PERSONAL.search(fact or "")) or any(k.casefold() in words for k in known)
 
 
-def load_provisional(path=None):
-    try:
-        return [e for e in json.load(open(path or STORE)) if time.time() - e["at"] < KEEP_DAYS * 86400]
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-
-
-def save_provisional(entries, path=None):
-    path = path or STORE
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        json.dump(entries[-KEEP_N:], f, indent=1)
-
-
-def hold(belief, fact, t, path=None):
-    """Keep a fact heard from someone not yet established, attributed to this interaction and to what was believed then."""
+def hold(belief, fact, t, household_fact=False):
+    """Record a remembered statement with who probably said it. Returns it ready for long-term memory, or None if it is held."""
     a = belief.assess(t)
-    save_provisional(load_provisional(path) + [{"fact": fact[:300], "at": time.time(), "interaction": belief.interaction,
-                                                "believed": a["name"] if a["level"] != "conflict" else "", "level": a["level"],
-                                                "sources": [s for s, _ in a["sources"]]}], path)
+    name = a["name"] if a["level"] != "conflict" else ""
+    established = a["level"] == "established"
+    text = fact if household_fact or not established else attributed(fact, name)
+    if belief.records:
+        speaker = belief.person(name)[1] if name else None
+        subject = speaker if PERSONAL.search(fact) else next(
+            (belief.person(k)[1] for k in belief.known if k in re.findall(r"\w+", fact.casefold())), None)
+        cid = belief._safe(belief.records.claim, belief.interaction, belief.screen, fact[:300], subject,
+                           {"household": household_fact, "promoted": household_fact or established})
+        if cid:
+            belief._safe(belief.records.attribute, cid, speaker, name, a["score"], a["level"], [s for s, _ in a["sources"]])
+    return text if household_fact or established else None
 
 
-def release(belief, t, path=None):
+def release(belief, t):
     """Once the identity is established, hand back this interaction's held facts that can only be theirs; the rest stay held."""
     a = belief.assess(t)
-    if a["level"] != "established":
+    if a["level"] != "established" or not belief.records:
         return []
+    key, speaker, name = belief.person(a["name"])
     others = len(belief.shown) > 1                                          # someone else was considered: exact attribution only
-    keep, out = [], []
-    for e in load_provisional(path):
-        mine = e["interaction"] == belief.interaction and (e["believed"] == a["name"] or (not e["believed"] and not others))
-        (out if mine else keep).append(e)
-    if out:
-        save_provisional(keep, path)
-    return [attributed(e["fact"], a["name"]) for e in out]
+    out = []
+    for c in reversed(belief._safe(belief.records.claims, belief.interaction) or []):
+        mine = (c["name"] == name or c["speaker_id"] == speaker is not None) or (not c["name"] and not others)
+        if c["details"].get("promoted") or not mine:
+            continue
+        belief._safe(belief.records.attribute, c["id"], speaker, name, a["score"], a["level"], [s for s, _ in a["sources"]])
+        if PERSONAL.search(c["statement"]) and not c["subject_id"]:
+            belief._safe(belief.records.set_subject, c["id"], speaker)
+        belief._safe(lambda: belief.records.update_details(c["id"], promoted=True))
+        out.append(attributed(c["statement"], name))
+    return out
 
 
 def attributed(fact, name):
-    return fact if name.casefold() in fact.casefold() else "%s (said by %s)" % (fact, name)
+    return fact if not name or name.casefold() in fact.casefold() else "%s (said by %s)" % (fact, name)

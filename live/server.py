@@ -107,6 +107,25 @@ def known_names():
         return []
 
 
+_records = None
+
+
+def world_records():
+    """The shared people records, opened once; None (and no record keeping) if the database can't be used."""
+    global _records
+    if _records is None:
+        try:
+            from world.records import Records
+            from speaker_id import store
+            r = Records()
+            r.seed(store.list_profiles())
+            r.purge()
+            _records = r
+        except Exception as e:                                                # noqa: BLE001
+            log("people records unavailable:", type(e).__name__)
+    return _records
+
+
 def load_facts():
     try:
         return list(json.load(open(PROFILE)).get("facts", []))
@@ -251,7 +270,7 @@ class Session:
         return None
 
     def reset_conv(self):
-        self.belief = presence.Belief(known_names())            # a new interaction: nobody is carried over
+        self.belief = presence.Belief(known_names(), world_records())            # a new interaction: nobody is carried over
         self.spk = self.spk_task = self.face_task = None
         self.typed_last = False
         self.route_offer = None
@@ -368,6 +387,7 @@ class Session:
                 self.dashboard_task = asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
             self.typed_last = False
+            self.belief.screen = self.screen_name()
             self.belief.heard(text, self.now() / 1000)
             self.keep_released()
             self.utt_n = getattr(self, "utt_n", 0) + 1
@@ -730,12 +750,11 @@ class Session:
         if action == "remember" and arg:
             now = self.now() / 1000
             who = self.belief.assess(now)
-            if presence.is_personal(arg, known_names()):
-                if who["level"] != "established":
-                    presence.hold(self.belief, arg, now)
-                    log("HELD (identity not established):", who["level"])
-                    return
-                arg = presence.attributed(arg, who["name"])
+            kept = presence.hold(self.belief, arg, now, household_fact=not presence.is_personal(arg, known_names()))
+            if kept is None:
+                log("HELD (identity not established):", who["level"])
+                return
+            arg = kept
             facts = load_facts()
             if arg not in facts:
                 facts.append(arg[:300])
@@ -746,7 +765,8 @@ class Session:
         if action == "forget" and arg:
             keep = [f for f in load_facts() if arg.lower() not in f.lower()]
             save_facts(keep)
-            presence.save_provisional([e for e in presence.load_provisional() if arg.lower() not in e["fact"].lower()])
+            if world_records():
+                world_records().forget(arg)
             log("FORGOT facts matching:", arg)
             return
         m = re.match(r"#?(\d+)\s*(.*)$", arg, re.S)
@@ -1251,6 +1271,9 @@ class Session:
         self.set_state("SPEAKING")
         await self.send(t="assistant", text=msg)
 
+    def screen_name(self):
+        return proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None)) or ""
+
     def start_face_match(self):
         """On an opted-in screen, look at that screen's camera while the voice is being labelled. One at a time."""
         endpoint = proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None))
@@ -1261,6 +1284,7 @@ class Session:
     async def face_match(self, endpoint):
         t0, belief = time.perf_counter(), self.belief
         faces = await identity.look(endpoint)
+        belief.screen = endpoint
         seen = [f for f in faces or [] if f]
         if len(faces or []) == 1 and seen:                                  # several faces: visible is not "the one speaking"
             belief.observe(seen[0][1], seen[0][0], self.now() / 1000)
@@ -1423,9 +1447,10 @@ class Session:
                     elif m.get("t") == "text" and m.get("text", "").strip():       # typed input: same path as recognised speech
                         self.dashboard_task = None
                         if not self.typed_last:                                         # typed words: never borrow the last speaker
-                            self.belief, self.typed_last = presence.Belief(known_names()), True
+                            self.belief, self.typed_last = presence.Belief(known_names(), world_records()), True
                         self.spk = self.spk_task = self.face_task = None
                         await self.activate("typed")
+                        self.belief.screen = self.screen_name()
                         self.belief.heard(m["text"], self.now() / 1000)
                         self.camera_request = self.camera_intent(m["text"])
                         self.stt.pending += m["text"].split()

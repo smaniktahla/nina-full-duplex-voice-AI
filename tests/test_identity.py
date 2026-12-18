@@ -10,6 +10,7 @@ import face_identity
 import identity
 import presence
 import vision
+from world.records import Records
 
 SERVER = open(os.path.join(os.path.dirname(__file__), "..", "live", "server.py")).read()
 
@@ -160,26 +161,68 @@ def test_introductions_and_asking():
     assert level(b, 500) == ("", "unknown")
 
 
+def records(tmp_path):
+    r = Records(str(tmp_path / "world.sqlite3"))
+    r.seed([{"speaker_id": "a1", "display_name": "Alex"}, {"speaker_id": "s1", "display_name": "Sam"}])
+    return r
+
+
 def test_uncertain_memories_stay_with_the_interaction(tmp_path):
-    path = str(tmp_path / "held.json")
+    r = records(tmp_path)
     assert presence.is_personal("The user rides a motorcycle") and presence.is_personal("Sam likes tea", ["Sam"])
     assert not presence.is_personal("The bins go out on Tuesday", ["Sam"])
-    old = belief()
-    presence.hold(old, "My favourite colour is green", 0, path)
-    b = belief()
+    old = presence.Belief(records=r)
+    assert presence.hold(old, "My favourite colour is green", 0) is None
+    b = presence.Belief(records=r)
+    b.screen = "office"
     b.observe("voice", "Alex", 0)
-    presence.hold(b, "My bike is red", 0, path)
-    assert presence.release(b, 0, path) == []                            # likely is not enough
+    assert presence.hold(b, "I own a motorcycle", 0) is None
+    assert presence.release(b, 0) == []                                  # likely is not enough
+    held = r.claims(b.interaction)[0]
+    assert (held["level"], held["name"], held["screen"]) == ("likely", "Alex", "office")
+    assert held["speaker_id"] == held["subject_id"] == r.resolve("alex")[0]
     b.observe("face", "Alex", 1)
-    assert presence.release(b, 1, path) == ["My bike is red (said by Alex)"]
-    assert [e["interaction"] for e in presence.load_provisional(path)] == [old.interaction]
-    assert os.stat(path).st_mode & 0o777 == 0o600
-    mixed = belief()
-    mixed.observe("voice", "Sam", 0)
-    presence.hold(mixed, "I am allergic to nuts", 0, path)
-    mixed.heard("I'm Alex", 1)
-    mixed.observe("face", "Alex", 2)
-    assert presence.release(mixed, 2, path) == []                        # heard from someone believed to be Sam
+    assert presence.release(b, 1) == ["I own a motorcycle (said by Alex)"]
+    after = r.claims(b.interaction)[0]
+    assert after["level"] == "established" and after["statement"] == "I own a motorcycle"
+    assert r.db.execute("SELECT count(*) FROM attribution WHERE claim_id=?", (after["id"],)).fetchone()[0] == 2   # added, not rewritten
+    assert presence.release(b, 1) == [] and r.claims(old.interaction)[0]["level"] == "unknown"
+    assert presence.hold(b, "The bins go out on Tuesday", 1, household_fact=True) == "The bins go out on Tuesday"
+    assert r.forget("motorcycle") == 1 and not r.claims(person=r.resolve("Alex")[0], limit=1)[0]["statement"].count("motorcycle")
+
+
+def test_a_claim_heard_from_someone_else_is_not_moved(tmp_path):
+    b = presence.Belief(records=records(tmp_path))
+    b.observe("voice", "Sam", 0)
+    presence.hold(b, "I am allergic to nuts", 0)
+    b.heard("I'm Alex", 1)
+    b.observe("face", "Alex", 2)
+    assert presence.release(b, 2) == []
+
+
+def test_stable_ids_survive_renames_and_unknown_people_stay_unresolved(tmp_path):
+    r = records(tmp_path)
+    alex = r.resolve("Alex")[0]
+    r.rename(alex, "Alexandra")
+    r.seed([{"speaker_id": "a1", "display_name": "Alex"}])
+    assert r.resolve("alex") == r.resolve("Alexandra") == (alex, "Alexandra") and len(r.names()) == 3
+    b = presence.Belief(records=r)
+    b.observe("face", "alex", 0)
+    b.heard("my name is Zed", 1)
+    rows = r.db.execute("SELECT entity_id, name FROM evidence ORDER BY id").fetchall()
+    assert rows == [(alex, "Alexandra"), (None, "Zed")] and r.resolve("Zed") is None
+    assert r.db.execute("SELECT count(*) FROM belief").fetchone()[0] == 1
+    r.purge(now=10**10)
+    assert not r.db.execute("SELECT 1 FROM evidence UNION ALL SELECT 1 FROM belief").fetchone()
+    assert r.resolve("Alex")
+
+
+def test_a_broken_database_never_costs_a_turn(tmp_path):
+    r = records(tmp_path)
+    b = presence.Belief(["Alex"], r)
+    r.close()
+    b.observe("voice", "Alex", 0)
+    assert "probably Alex" in b.note(0) and presence.hold(b, "I like tea", 0) is None
 
 
 def test_identity_never_reaches_permissions_or_scheduling():

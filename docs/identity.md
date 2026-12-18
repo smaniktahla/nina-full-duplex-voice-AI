@@ -20,9 +20,25 @@ Conversation context is the belief carried between sentences of one interaction.
 | tentative | weak evidence | not use the name unprompted |
 | conflict | two people nearly equally supported | use neither; ask if it matters |
 
-**Memory.** A personal fact ("my …", "the user …", an enrolled name) heard before the identity is established is held in
-`~/.local/share/nina/provisional_memories.json` (0600, 30 days), with the interaction id and what was believed. It moves to
-long-term memory only if that same interaction establishes that person. Household facts are remembered as before.
+**Memory.** Every remembered statement is recorded as a claim with who probably said it. A personal one ("my …", "the user …",
+an enrolled name) reaches long-term memory only if the speaker is established, then or later in the same interaction. Household
+facts are remembered as before.
+
+## Records (`live/world/records.py`, in the world database)
+
+The tracker is the first consumer; memory uses the same ids.
+
+| Table | Holds | Lifetime |
+|---|---|---|
+| `entity` | people: stable id; name and aliases are labels | until removed |
+| `evidence` | observed: time, screen, source, candidate, strength, expiry. Unknown names stay unresolved | 24 hours |
+| `belief` | current belief per interaction, with the evidence supporting it | 24 hours |
+| `claim` | said: statement (never rewritten), screen, interaction, subject; statement confidence unassessed | 30 days unless established |
+| `attribution` | who said a claim and how sure: rows are added, never changed | with its claim |
+| `relationship` | entities linked, with evidence. No writer yet | |
+
+"Forget …" deletes matching claims. Recent state lives in memory (the tracker); the database is indexed by interaction, person
+and time. The prompt still loads the existing long-term fact list, not the claim history.
 
 **Permissions.** Nothing reads this belief except the reply prompt and memory. Scheduling still uses a voice match only.
 
