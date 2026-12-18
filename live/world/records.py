@@ -18,6 +18,7 @@ class Records:
     def __init__(self, path=None):
         self.store = Store(path)
         self.db = self.store.db
+        self.purged_at = 0.0
         self.db.execute("PRAGMA busy_timeout=500")          # a locked database must not stall a voice turn
 
     def close(self):
@@ -62,6 +63,7 @@ class Records:
     # ------------------------------------------------------------ observations and beliefs
     def evidence(self, interaction, screen, source, entity_id, name, strength, ttl):
         now = time.time()
+        self.purge_if_due(now)
         with self.db:
             return self.db.execute("INSERT INTO evidence(at, expires_at, interaction, screen, source, entity_id, name, strength) "
                                    "VALUES (?,?,?,?,?,?,?,?)", (now, now + ttl, interaction, screen, source, entity_id, name,
@@ -73,6 +75,20 @@ class Records:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO belief VALUES (?,?,?,?,?,?,?,?,?)",
                             (interaction, screen, entity_id, name, level, score, json.dumps(support), now, now + ttl))
+
+    # ------------------------------------------------------------ presence continuity: who was last directly observed at a screen
+    def continuity(self, screen):
+        row = self.db.execute("SELECT c.entity_id, coalesce(e.name, c.name), c.seen_at, c.misses FROM continuity c "
+                              "LEFT JOIN entity e ON e.id = c.entity_id WHERE c.screen=?", (screen,)).fetchone()
+        return dict(zip(("entity_id", "name", "seen_at", "misses"), row)) if row else None
+
+    def keep_continuity(self, screen, entity_id, name, seen_at, misses=0):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO continuity VALUES (?,?,?,?,?)", (screen, entity_id, name, seen_at, misses))
+
+    def drop_continuity(self, screen):
+        with self.db:
+            self.db.execute("DELETE FROM continuity WHERE screen=?", (screen,))
 
     # ------------------------------------------------------------ claims
     def claim(self, interaction, screen, statement, subject_id=None, details=None):
@@ -113,9 +129,15 @@ class Records:
             self.db.executemany("DELETE FROM claim WHERE id=?", ids)
         return len(ids)
 
+    def purge_if_due(self, now):
+        if now - self.purged_at >= 3600:
+            self.purge(now)
+
     def purge(self, now=None):
         now = now or time.time()
+        self.purged_at = now
         with self.db:
+            self.db.execute("DELETE FROM continuity WHERE seen_at < ?", (now - EVIDENCE_KEEP_S,))
             self.db.execute("DELETE FROM evidence WHERE at < ?", (now - EVIDENCE_KEEP_S,))
             self.db.execute("DELETE FROM belief WHERE updated_at < ?", (now - EVIDENCE_KEEP_S,))
             old = self.db.execute("""SELECT id FROM claim c WHERE at < ? AND NOT EXISTS

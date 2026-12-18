@@ -225,6 +225,89 @@ def test_a_broken_database_never_costs_a_turn(tmp_path):
     assert "probably Alex" in b.note(0) and presence.hold(b, "I like tea", 0) is None
 
 
+class Clock:
+    t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+def visit(c, screen="office", camera=True, records=None):
+    b = presence.Belief(["Alex", "Sam"], records, c, dict(presence.TRIAL))
+    b.enter(screen, 0, camera)
+    return b
+
+
+def seen_alex():
+    clock = Clock()
+    c = presence.Continuity(clock=clock)
+    visit(c).observe("face", "Alex", 0)
+    return c, clock
+
+
+def test_restored_identity_is_dated_and_never_renews_or_establishes():
+    c, clock = seen_alex()
+    for age, expect in ((0, ("Alex", "likely")), (599, ("Alex", "likely")), (601, ("Alex", "tentative")), (3601, ("", "unknown"))):
+        clock.t = 1000 + age
+        assert level(visit(c), 0) == expect
+    assert c.get("office")["seen_at"] == 1000                            # restoring did not refresh it
+    clock.t = 1300
+    b = visit(c)
+    assert "300s ago" in b.note(0)
+    b.observe("voice", "Alex", 0)
+    assert level(b, 0) == ("Alex", "likely")                             # memory plus one signal is not two signals
+    b.observe("face", "Alex", 0)
+    assert level(b, 0) == ("Alex", "established") and c.get("office")["seen_at"] == 1300
+    assert level(visit(c, "kitchen"), 0) == level(visit(c, camera=False), 0) == ("", "unknown")
+
+
+def test_observed_changes_end_continuity():
+    for change in (lambda b: b.observe("voice", "Sam", 0), lambda b: b.occupants([("Sam", "face")], 0),
+                   lambda b: b.heard("that's not me", 0), lambda b: b.heard("my name is Sam", 0)):
+        c, _ = seen_alex()
+        b = visit(c)
+        change(b)
+        assert level(b, 0)[0] != "Alex" and level(visit(c), 0)[0] != "Alex"
+    c, clock = seen_alex()
+    b = visit(c)
+    b.occupants([], 0)                                                   # seeing nobody is not a change
+    assert level(b, 0) == ("Alex", "likely")
+    b.occupants([None], 0)
+    assert level(b, 0) == ("Alex", "tentative") and c.get("office")
+    clock.t += 10
+    b.occupants([None], 10)
+    assert level(b, 10) == ("", "unknown") and not c.get("office")
+
+
+def test_several_occupants_are_explicit():
+    c, _ = seen_alex()
+    b = visit(c)
+    b.occupants([("Alex", "face"), None], 0)
+    assert level(b, 0) == ("", "unknown") and not c.get("office")
+    assert "several people" in b.note(0) and "Alex, 1 unrecognised" in b.note(0)
+    b.observe("voice", "Alex", 1)
+    assert "probably Alex" in b.note(1) and not c.get("office")          # who speaks is separate; no continuity in company
+    assert "several people" not in b.note(100)
+
+
+def test_continuity_survives_restart_and_rename(tmp_path):
+    r = records(tmp_path)
+    visit(presence.Continuity(r), records=r).observe("face", "Alex", 0)
+    r.rename(r.resolve("Alex")[0], "Alexandra")
+    assert level(visit(presence.Continuity(r), records=r), 0) == ("Alexandra", "likely")
+    r.purge(now=10**10)
+    assert level(visit(presence.Continuity(r), records=r), 0) == ("", "unknown")
+
+
+def test_timeouts_are_configurable():
+    with patch.dict(os.environ, {"NINA_IDENTITY_CONTINUITY": '{"likely_s": 0, "tentative_s": 0, "idle_reset_s": -5}'}):
+        assert presence.config() == dict(presence.TRIAL, likely_s=0, tentative_s=0)
+        c, _ = seen_alex()
+        b = presence.Belief(continuity=c)
+        b.enter("office", 0, True)
+        assert level(b, 0) == ("", "unknown")
+
+
 def test_identity_never_reaches_permissions_or_scheduling():
     live = os.path.join(os.path.dirname(__file__), "..", "live")
     users = [os.path.relpath(os.path.join(d, f), live) for d, _, files in os.walk(live) for f in files

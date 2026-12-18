@@ -41,6 +41,7 @@ MIGRATIONS = [  # append only; PRAGMA user_version records how many have run
     CREATE TABLE relationship (id INTEGER PRIMARY KEY, from_id TEXT NOT NULL, kind TEXT NOT NULL, to_id TEXT NOT NULL,
         evidence TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, ended_at REAL);
     CREATE INDEX relationship_from ON relationship (from_id, kind);
+    CREATE TABLE continuity (screen TEXT PRIMARY KEY, entity_id TEXT, name TEXT NOT NULL, seen_at REAL NOT NULL, misses INTEGER NOT NULL DEFAULT 0);
     """,
 ]
 

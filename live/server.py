@@ -108,6 +108,7 @@ def known_names():
 
 
 _records = None
+_continuity = None
 
 
 def world_records():
@@ -124,6 +125,14 @@ def world_records():
         except Exception as e:                                                # noqa: BLE001
             log("people records unavailable:", type(e).__name__)
     return _records
+
+
+def presence_continuity():
+    """One for the whole server, so it carries across conversations and connections."""
+    global _continuity
+    if _continuity is None:
+        _continuity = presence.Continuity(world_records())
+    return _continuity
 
 
 def load_facts():
@@ -270,7 +279,7 @@ class Session:
         return None
 
     def reset_conv(self):
-        self.belief = presence.Belief(known_names(), world_records())            # a new interaction: nobody is carried over
+        self.belief = presence.Belief(known_names(), world_records(), presence_continuity())   # a new conversation
         self.spk = self.spk_task = self.face_task = None
         self.typed_last = False
         self.route_offer = None
@@ -387,7 +396,8 @@ class Session:
                 self.dashboard_task = asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
             self.typed_last = False
-            self.belief.screen = self.screen_name()
+            screen = self.screen_name()
+            self.belief.enter(screen, self.now() / 1000, identity.enabled(screen))
             self.belief.heard(text, self.now() / 1000)
             self.keep_released()
             self.utt_n = getattr(self, "utt_n", 0) + 1
@@ -1284,11 +1294,10 @@ class Session:
     async def face_match(self, endpoint):
         t0, belief = time.perf_counter(), self.belief
         faces = await identity.look(endpoint)
-        belief.screen = endpoint
         seen = [f for f in faces or [] if f]
-        if len(faces or []) == 1 and seen:                                  # several faces: visible is not "the one speaking"
-            belief.observe(seen[0][1], seen[0][0], self.now() / 1000)
-            self.keep_released()
+        belief.enter(endpoint, self.now() / 1000, True)
+        belief.occupants(faces, self.now() / 1000)                          # one face is evidence; several are just company
+        self.keep_released()
         log("FACE %s: %s faces, %d matched, %.0f ms" % (endpoint, "no result" if faces is None else len(faces), len(seen),
                                                         (time.perf_counter() - t0) * 1000))
 
@@ -1448,6 +1457,7 @@ class Session:
                         self.dashboard_task = None
                         if not self.typed_last:                                         # typed words: never borrow the last speaker
                             self.belief, self.typed_last = presence.Belief(known_names(), world_records()), True
+                            self.belief.continuity = None                               # typing says nothing about who is at a screen
                         self.spk = self.spk_task = self.face_task = None
                         await self.activate("typed")
                         self.belief.screen = self.screen_name()
