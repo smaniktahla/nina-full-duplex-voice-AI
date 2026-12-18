@@ -45,6 +45,7 @@ from needle_voice import navigation_ops, random_ops                             
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
 import identity  # noqa: E402
+import presence  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
 import frigate_vision  # noqa: E402
@@ -95,6 +96,15 @@ import claims                                                                   
 
 RESPONDER = os.environ.get("RESPONDER", "0") == "1"      # reply = ONE clean generation spoken per sentence, decoupled from the tick loop
 PROFILE = os.environ.get("PROFILE", os.path.expanduser("~/.local/share/needle_voice/profile.json"))
+
+
+def known_names():
+    """Display names of the enrolled voices, to tell an introduction ("I'm Alex") from other words."""
+    try:
+        from speaker_id import store
+        return [p.get("display_name", "") for p in store.list_profiles()]
+    except Exception:                                                     # noqa: BLE001  optional: introductions by "my name is" still work
+        return []
 
 
 def load_facts():
@@ -241,6 +251,9 @@ class Session:
         return None
 
     def reset_conv(self):
+        self.belief = presence.Belief(known_names())            # a new interaction: nobody is carried over
+        self.spk = self.spk_task = self.face_task = None
+        self.typed_last = False
         self.route_offer = None
         self.event_trip = None
         self.dashboard_task = None
@@ -354,6 +367,9 @@ class Session:
             if self.dashboard_browser and text.strip() and not self.notes.dictating():
                 self.dashboard_task = asyncio.ensure_future(tools_mod.dashboard_utterance(self.http, self.dashboard_browser, text))
             self.notes_utterance(text)
+            self.typed_last = False
+            self.belief.heard(text, self.now() / 1000)
+            self.keep_released()
             self.utt_n = getattr(self, "utt_n", 0) + 1
             asyncio.ensure_future(self.send(t="stt", kind=kind, text=text, id=self.utt_n))
             audio = getattr(self.stt, "final_audio", None)
@@ -500,6 +516,8 @@ class Session:
         if text and not (self.convo and self.convo[-1] == (role, text)):
             self.convo.append((role, text))
             self.convo = self.convo[-16:]
+            if role == "assistant":
+                self.belief.nina_said(text, self.now() / 1000)
 
     def start_responder(self, user_said, hint, now):
         rid = uuid.uuid4().hex[:8]
@@ -514,7 +532,7 @@ class Session:
     async def respond(self, gen, rid, user_said):
         t0 = time.perf_counter()
         me = asyncio.current_task()
-        note = "\n".join(x for x in (self.note_once, responder.identity_note(*await self.who_is_here())) if x)
+        note = "\n".join(x for x in (self.note_once, await self.who_is_here()) if x)
         prompt = responder.build_prompt(chat, THINK_PREFIX, responder.persona(load_facts()), self.convo, user_said or "(the user said something unclear)",
                                         note)
         body = {"prompt": prompt, "n_predict": 120, "temperature": 0.4, "cache_prompt": True, "stream": True, "stop": ["<|im_end|>"]}
@@ -710,6 +728,14 @@ class Session:
                 self.start_tool(action, arg or "today")
             return
         if action == "remember" and arg:
+            now = self.now() / 1000
+            who = self.belief.assess(now)
+            if presence.is_personal(arg, known_names()):
+                if who["level"] != "established":
+                    presence.hold(self.belief, arg, now)
+                    log("HELD (identity not established):", who["level"])
+                    return
+                arg = presence.attributed(arg, who["name"])
             facts = load_facts()
             if arg not in facts:
                 facts.append(arg[:300])
@@ -720,6 +746,7 @@ class Session:
         if action == "forget" and arg:
             keep = [f for f in load_facts() if arg.lower() not in f.lower()]
             save_facts(keep)
+            presence.save_provisional([e for e in presence.load_provisional() if arg.lower() not in e["fact"].lower()])
             log("FORGOT facts matching:", arg)
             return
         m = re.match(r"#?(\d+)\s*(.*)$", arg, re.S)
@@ -1182,6 +1209,7 @@ class Session:
             self.dismiss_buf = ""
             self.wake_grace_until, self.wake_clean = time.monotonic() + 4.0, False
             self.set_state("LISTENING")
+            self.start_face_match()
             await self.send(t="earcon", kind="wake")
         self.sync_listen_mode()
         await self.send_mgr()
@@ -1231,27 +1259,37 @@ class Session:
             self.face_task = asyncio.ensure_future(self.face_match(endpoint))
 
     async def face_match(self, endpoint):
-        t0 = time.perf_counter()
+        t0, belief = time.perf_counter(), self.belief
         faces = await identity.look(endpoint)
-        self.face = None if faces is None else {"faces": faces, "t": self.now() / 1000}
-        log("FACE %s: %s faces, %d matched, %.0f ms" % (endpoint, "no result" if faces is None else len(faces),
-                                                        sum(1 for f in faces or [] if f), (time.perf_counter() - t0) * 1000))
+        seen = [f for f in faces or [] if f]
+        if len(faces or []) == 1 and seen:                                  # several faces: visible is not "the one speaking"
+            belief.observe(seen[0][1], seen[0][0], self.now() / 1000)
+            self.keep_released()
+        log("FACE %s: %s faces, %d matched, %.0f ms" % (endpoint, "no result" if faces is None else len(faces), len(seen),
+                                                        (time.perf_counter() - t0) * 1000))
 
     async def who_is_here(self, wait_s=0.6):
-        """(name, level) from the latest voice and camera evidence; ("", "unknown") when stale, conflicting or too slow."""
+        """The line for the reply model, after giving voice and camera a short chance to finish."""
         pending = {t for t in (getattr(self, "spk_task", None), getattr(self, "face_task", None)) if t is not None and not t.done()}
         if pending:
             await asyncio.wait(pending, timeout=wait_s)                    # asyncio.wait never cancels the work
         now = self.now() / 1000
-        spk, face = getattr(self, "spk", None), getattr(self, "face", None)
-        voice = spk.get("name", "") if spk and now - spk["t"] < 30 else ""
-        faces = face["faces"] if face and now - face["t"] < identity.FACE_TTL_S else None
-        return identity.fuse(voice, faces)
+        a = self.belief.assess(now)
+        log("IDENTITY %s %.2f from %s" % (a["level"], a["score"], "+".join(s for s, _ in a["sources"]) or "-"))   # no names in logs
+        return self.belief.note(now)
+
+    def keep_released(self):
+        """Facts held for this interaction become long-term once the person is established."""
+        new = presence.release(self.belief, self.now() / 1000)
+        if new:
+            facts = load_facts()
+            save_facts((facts + [f for f in new if f not in facts])[-60:])
+            log("REMEMBERED %d held fact(s): identity now established" % len(new))
 
     async def label_speaker(self, uid, audio):
         """Who said utterance `uid`? Evidence for the transcript label and the reply prompt only (no routing, no permissions)."""
         sp = getattr(self.sh, "speaker", None)
-        self.spk = None                                                      # the previous utterance's speaker never answers for this one
+        self.spk, belief = None, self.belief                                # the previous utterance's speaker never answers for this one
         if sp is None or not sp.enabled():
             return
         r = await sp.identify((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
@@ -1260,6 +1298,8 @@ class Session:
         log("SPEAKER utt %d: %s score=%.2f margin=%.2f" % (uid, r["status"], r["score"], r["margin"]))          # no names in logs
         if r["status"] == "identified" and r.get("speaker_id"):
             self.spk = {"id": r["speaker_id"], "name": r.get("name") or "", "t": self.now() / 1000}
+            belief.observe("voice", r.get("name") or "", self.now() / 1000)
+            self.keep_released()
         await self.send(t="speaker", id=uid, status=r["status"], name=r.get("name"), score=r["score"], margin=r["margin"])
 
     async def greet(self):
@@ -1382,8 +1422,11 @@ class Session:
                         await self.dismiss()
                     elif m.get("t") == "text" and m.get("text", "").strip():       # typed input: same path as recognised speech
                         self.dashboard_task = None
-                        self.spk = self.spk_task = self.face = None                     # typed words: never borrow the last person
+                        if not self.typed_last:                                         # typed words: never borrow the last speaker
+                            self.belief, self.typed_last = presence.Belief(known_names()), True
+                        self.spk = self.spk_task = self.face_task = None
                         await self.activate("typed")
+                        self.belief.heard(m["text"], self.now() / 1000)
                         self.camera_request = self.camera_intent(m["text"])
                         self.stt.pending += m["text"].split()
                         self.notes_utterance(m["text"])
