@@ -91,8 +91,8 @@ class Records:
             SELECT c.id, c.at, c.interaction, c.screen, c.statement, c.subject_id, c.details,
                    a.speaker_id, a.name, a.confidence, a.level
             FROM claim c LEFT JOIN attribution a ON a.id = (SELECT max(id) FROM attribution WHERE claim_id = c.id)
-            WHERE (?1 IS NULL OR c.interaction = ?1) AND (?2 IS NULL OR c.subject_id = ?2 OR a.speaker_id = ?2) AND c.at >= ?3
-            ORDER BY c.at DESC, c.id DESC LIMIT ?4""", (interaction, person, since, limit))
+            WHERE (:interaction IS NULL OR c.interaction = :interaction) AND (:person IS NULL OR c.subject_id = :person OR a.speaker_id = :person) AND c.at >= :since
+            ORDER BY c.at DESC, c.id DESC LIMIT :limit""", {"interaction": interaction, "person": person, "since": since, "limit": limit})
         keys = ("id", "at", "interaction", "screen", "statement", "subject_id", "details", "speaker_id", "name", "confidence", "level")
         return [dict(zip(keys, r), details=json.loads(r[6])) for r in rows]
 
