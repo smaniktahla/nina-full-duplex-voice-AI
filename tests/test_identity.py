@@ -189,4 +189,4 @@ def test_identity_never_reaches_permissions_or_scheduling():
     assert sorted(users) == ["presence.py", "server.py"]                     # the tracker itself and the reply server
     start = SERVER.index("One scheduling turn.")
     scheduling = SERVER[start:SERVER.index("tools_mod.schedule_request(self.http, text, who)", start)]
-    assert "self.spk" in scheduling and "belief" not in scheduling
+    assert 'getattr(self, "spk"' in scheduling and "belief" not in scheduling
