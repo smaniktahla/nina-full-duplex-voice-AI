@@ -24,6 +24,12 @@ def confirmed_candidate(faces):
 
 
 async def recognize(jpeg, host):
+    faces = await match_faces(jpeg, host)
+    return None if faces is None else confirmed_candidate(faces)
+
+
+async def match_faces(jpeg, host):
+    """CompreFace's answer for one frame: a list per detected face of candidate subjects; None if the service failed."""
     process = await asyncio.create_subprocess_exec(
         "ssh", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=3",
         host, "python3 ~/.local/lib/nina/compreface.py",
@@ -37,7 +43,7 @@ async def recognize(jpeg, host):
             await process.wait()
     if process.returncode:
         return None
-    return confirmed_candidate(json.loads(stdout))
+    return json.loads(stdout)
 
 
 async def identify(first_frame):
