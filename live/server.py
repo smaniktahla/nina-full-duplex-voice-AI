@@ -44,6 +44,7 @@ import awake_wake                                                               
 from needle_voice import navigation_ops, random_ops                               # noqa: E402
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
+import identity  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
 import frigate_vision  # noqa: E402
@@ -358,6 +359,7 @@ class Session:
             audio = getattr(self.stt, "final_audio", None)
             if audio is not None and text.strip():
                 self.spk_task = asyncio.ensure_future(self.label_speaker(self.utt_n, audio))
+                self.start_face_match()
         else:
             asyncio.ensure_future(self.send(t="stt", kind=kind, text=text))
         if kind == "partial":
@@ -512,7 +514,7 @@ class Session:
     async def respond(self, gen, rid, user_said):
         t0 = time.perf_counter()
         me = asyncio.current_task()
-        note = "\n".join(x for x in (self.note_once, responder.speaker_note(await self.speaker_name())) if x)
+        note = "\n".join(x for x in (self.note_once, responder.identity_note(*await self.who_is_here())) if x)
         prompt = responder.build_prompt(chat, THINK_PREFIX, responder.persona(load_facts()), self.convo, user_said or "(the user said something unclear)",
                                         note)
         body = {"prompt": prompt, "n_predict": 120, "temperature": 0.4, "cache_prompt": True, "stream": True, "stop": ["<|im_end|>"]}
@@ -1221,15 +1223,30 @@ class Session:
         self.set_state("SPEAKING")
         await self.send(t="assistant", text=msg)
 
-    async def speaker_name(self, wait_s=0.6):
-        """Display name of whoever said the latest spoken utterance, or "" (unknown, ambiguous, typed, stale or too slow)."""
-        task = getattr(self, "spk_task", None)
-        if task is not None and not task.done():
-            await asyncio.wait({task}, timeout=wait_s)                      # asyncio.wait never cancels the labelling
-        spk = getattr(self, "spk", None)
-        if not spk or self.now() / 1000 - spk["t"] >= 30:
-            return ""
-        return spk.get("name", "")
+    def start_face_match(self):
+        """On an opted-in screen, look at that screen's camera while the voice is being labelled. One at a time."""
+        endpoint = proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None))
+        task = getattr(self, "face_task", None)
+        if identity.enabled(endpoint) and (task is None or task.done()):
+            self.face_task = asyncio.ensure_future(self.face_match(endpoint))
+
+    async def face_match(self, endpoint):
+        t0 = time.perf_counter()
+        faces = await identity.look(endpoint)
+        self.face = None if faces is None else {"faces": faces, "t": self.now() / 1000}
+        log("FACE %s: %s faces, %d matched, %.0f ms" % (endpoint, "no result" if faces is None else len(faces),
+                                                        sum(1 for f in faces or [] if f), (time.perf_counter() - t0) * 1000))
+
+    async def who_is_here(self, wait_s=0.6):
+        """(name, level) from the latest voice and camera evidence; ("", "unknown") when stale, conflicting or too slow."""
+        pending = {t for t in (getattr(self, "spk_task", None), getattr(self, "face_task", None)) if t is not None and not t.done()}
+        if pending:
+            await asyncio.wait(pending, timeout=wait_s)                    # asyncio.wait never cancels the work
+        now = self.now() / 1000
+        spk, face = getattr(self, "spk", None), getattr(self, "face", None)
+        voice = spk.get("name", "") if spk and now - spk["t"] < 30 else ""
+        faces = face["faces"] if face and now - face["t"] < identity.FACE_TTL_S else None
+        return identity.fuse(voice, faces)
 
     async def label_speaker(self, uid, audio):
         """Who said utterance `uid`? Evidence for the transcript label and the reply prompt only (no routing, no permissions)."""
@@ -1240,7 +1257,7 @@ class Session:
         r = await sp.identify((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
         if not r or not r.get("profiles") or r["status"] == "insufficient_audio":
             return
-        log("SPEAKER utt %d: %s %s score=%.2f margin=%.2f" % (uid, r["status"], r.get("speaker_id") or "-", r["score"], r["margin"]))
+        log("SPEAKER utt %d: %s score=%.2f margin=%.2f" % (uid, r["status"], r["score"], r["margin"]))          # no names in logs
         if r["status"] == "identified" and r.get("speaker_id"):
             self.spk = {"id": r["speaker_id"], "name": r.get("name") or "", "t": self.now() / 1000}
         await self.send(t="speaker", id=uid, status=r["status"], name=r.get("name"), score=r["score"], margin=r["margin"])
@@ -1365,7 +1382,7 @@ class Session:
                         await self.dismiss()
                     elif m.get("t") == "text" and m.get("text", "").strip():       # typed input: same path as recognised speech
                         self.dashboard_task = None
-                        self.spk = self.spk_task = None                                 # typed words have no voice: never borrow the last speaker
+                        self.spk = self.spk_task = self.face = None                     # typed words: never borrow the last person
                         await self.activate("typed")
                         self.camera_request = self.camera_intent(m["text"])
                         self.stt.pending += m["text"].split()
