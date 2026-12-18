@@ -14,4 +14,7 @@ The reply model is told a name only as strongly as the evidence supports:
 
 No frame, embedding or score is stored. Logs carry counts, not names. Identity is information, never permission: scheduling still
 uses the voice match only. Enrolment is done by the owner in CompreFace; the subject name must equal the voice profile's display name.
+A face counts when its best subject scores at least 0.85 and beats the next *different* subject by 0.10. The CompreFace helper
+must therefore ask for many predictions (`prediction_count=100`): with 2, a person enrolled with several photos fills both slots.
+
 Off switch: remove the screen from the list and restart.

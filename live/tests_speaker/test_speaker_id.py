@@ -2,7 +2,7 @@ import os, sys, tempfile
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 os.environ["SPEAKER_DIR"] = tempfile.mkdtemp()
-from speaker_id import identify, store
+from speaker_id import embed, identify, store
 from speaker_id.identify import Status, decide
 
 
@@ -27,3 +27,11 @@ def test_store_perms_and_remove():
     store.save_profile("x", "X", "adult", [np.ones(192, np.float32)] * 3)
     assert oct(os.stat(store._p("embeddings", "x.npy")).st_mode & 0o777) == "0o600"
     assert store.remove("x") == 2 and not store.list_profiles()
+
+
+def test_quiet_speech_counts_but_silence_does_not():
+    sr = embed.SR
+    quiet = np.random.default_rng(0).normal(0, 0.0005, 2 * sr).astype(np.float32)
+    assert embed.voiced_ms(quiet) == 0
+    quiet[sr // 2: sr // 2 + int(1.2 * sr)] += 0.007 * np.sin(2 * np.pi * 220 * np.arange(int(1.2 * sr)) / sr).astype(np.float32) * 1.4
+    assert embed.voiced_ms(quiet) >= 1100
