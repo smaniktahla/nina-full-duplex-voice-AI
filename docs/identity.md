@@ -55,10 +55,22 @@ The tracker is the first consumer; memory uses the same ids.
 | `continuity` | per screen, who was last directly observed | 24 hours at most |
 | `relationship` | entities linked, with evidence. No writer yet | |
 
-"Forget …" deletes matching claims. Recent state lives in memory (the tracker); the database is indexed by interaction, person
-and time. The prompt still loads the existing long-term fact list, not the claim history.
+Recent state lives in memory (the tracker); the database is indexed by interaction, person
+and time. 
 
-**Permissions.** Nothing reads this belief except the reply prompt and memory. Scheduling still uses a voice match only.
+## What the model is told (`live/memory.py`)
+
+Claims are the source of truth. Household facts go to everyone. A personal fact goes only to its subject, while that person is
+established, seen or heard (saying a name or "yes" is not enough on its own) and alone at the screen. The decision model's standing prompt holds household facts only. If a probable person has
+facts on file, the reply model is told to ask "Are you …?" rather than use them. History that carried personal facts is dropped
+when the person changes. A held fact is announced aloud. "Forget …" deletes only what the speaker may see, and asks when
+several match.
+
+**Legacy facts** (the old `profile.json` list) are imported once as unowned claims, used by nobody until assigned with
+`python live/memory.py list` and `assign <id> household|<name>`. `profile.json` is left as it was and no longer written.
+Limit: whether a fact is personal is decided by its wording, so a personal fact phrased impersonally is treated as household.
+
+**Permissions.** Nothing reads this belief except the reply prompt and memory recall, which it can only narrow. Scheduling still uses a voice match only.
 
 ## Setup
 
