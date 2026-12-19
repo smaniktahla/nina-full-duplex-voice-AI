@@ -316,3 +316,8 @@ def test_identity_never_reaches_permissions_or_scheduling():
     start = SERVER.index("One scheduling turn.")
     scheduling = SERVER[start:SERVER.index("tools_mod.schedule_request(self.http, text, who)", start)]
     assert 'getattr(self, "spk"' in scheduling and "belief" not in scheduling
+
+
+def test_who_is_it_says_only_confirmed_names():
+    src = re.search(r"\n    async def say_who\(.*?\n    async def ", SERVER, re.S).group(0)
+    assert 'f[0] if f and f[1] == "face" else None' in src
