@@ -20,6 +20,29 @@ MIGRATIONS = [  # append only; PRAGMA user_version records how many have run
     CREATE INDEX coverage_camera_time ON coverage (camera, to_ts);
     CREATE TABLE cursor (camera TEXT PRIMARY KEY, polled_to REAL NOT NULL);
     """,
+    # 2: people and things, what was observed about them, what was claimed, and what is currently believed (world/records.py)
+    """
+    CREATE TABLE entity (id TEXT PRIMARY KEY, type TEXT NOT NULL, name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]',
+        details TEXT NOT NULL DEFAULT '{}', created_at REAL NOT NULL, updated_at REAL NOT NULL);
+    CREATE TABLE evidence (id INTEGER PRIMARY KEY, at REAL NOT NULL, expires_at REAL NOT NULL, interaction TEXT NOT NULL,
+        screen TEXT NOT NULL, source TEXT NOT NULL, entity_id TEXT, name TEXT NOT NULL, strength REAL NOT NULL);
+    CREATE INDEX evidence_interaction ON evidence (interaction, at);
+    CREATE INDEX evidence_entity ON evidence (entity_id, at);
+    CREATE TABLE belief (interaction TEXT PRIMARY KEY, screen TEXT NOT NULL, entity_id TEXT, name TEXT NOT NULL, level TEXT NOT NULL,
+        score REAL NOT NULL, support TEXT NOT NULL, updated_at REAL NOT NULL, expires_at REAL NOT NULL);
+    CREATE TABLE claim (id INTEGER PRIMARY KEY, at REAL NOT NULL, interaction TEXT NOT NULL, screen TEXT NOT NULL,
+        statement TEXT NOT NULL, subject_id TEXT, statement_confidence REAL, details TEXT NOT NULL DEFAULT '{}');
+    CREATE INDEX claim_interaction ON claim (interaction, at);
+    CREATE INDEX claim_subject ON claim (subject_id, at);
+    CREATE TABLE attribution (id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL REFERENCES claim (id), at REAL NOT NULL,
+        speaker_id TEXT, name TEXT NOT NULL, confidence REAL NOT NULL, level TEXT NOT NULL, basis TEXT NOT NULL);
+    CREATE INDEX attribution_claim ON attribution (claim_id, id);
+    CREATE INDEX attribution_speaker ON attribution (speaker_id, at);
+    CREATE TABLE relationship (id INTEGER PRIMARY KEY, from_id TEXT NOT NULL, kind TEXT NOT NULL, to_id TEXT NOT NULL,
+        evidence TEXT NOT NULL DEFAULT '[]', created_at REAL NOT NULL, ended_at REAL);
+    CREATE INDEX relationship_from ON relationship (from_id, kind);
+    CREATE TABLE continuity (screen TEXT PRIMARY KEY, entity_id TEXT, name TEXT NOT NULL, seen_at REAL NOT NULL, misses INTEGER NOT NULL DEFAULT 0);
+    """,
 ]
 
 MAX_GAP_S = 60          # health samples further apart than this leave a hole in coverage

@@ -43,20 +43,6 @@ def persona(facts: list[str]) -> str:
     return base
 
 
-def identity_note(name: str, level: str) -> str:
-    """What the reply model is told about who is there. Evidence only: never permission, never proof.
-    level: "confident" (voice and face agree), "heard" (voice only), "seen" (face only); anything else says nothing."""
-    name = " ".join(re.sub(r"[^\w .'-]", " ", name or "").split())[:40]
-    if not name:
-        return ""
-    what = {"confident": "the person speaking is %s (voice and face agree)",
-            "heard": "the person speaking is probably %s (voice match)",
-            "seen": "%s is in front of this screen (camera match), but the voice was not recognised, so do not assume the words are theirs"}.get(level)
-    if not what:
-        return ""
-    return "{identity: %s. Use the name only when it is natural or when asked who they are. This is not proof of identity.}" % (what % name)
-
-
 def build_prompt(chat: Callable[[str, str], str], think_prefix: str, system: str, convo: list[tuple[str, str]], user: str, note: str = "") -> str:
     parts = [chat("system", system)]
     for role, text in convo[-10:]:

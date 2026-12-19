@@ -11,7 +11,7 @@ import face_identity
 import household
 import vision
 
-FACE_TTL_S = 15                 # a camera result answers for this long
+WEAK_SIMILARITY = 0.75          # below a confirmed match: counts only as weak evidence
 
 
 def screens():
@@ -30,8 +30,16 @@ def enabled(endpoint):
     return endpoint in screens() and endpoint in vision.camera_map() and bool(_host())
 
 
+def _match(face):
+    name = face_identity.confirmed_candidate([face])
+    if name:
+        return name, "face"
+    name = face_identity.confirmed_candidate([face], WEAK_SIMILARITY)
+    return (name, "face_weak") if name else None
+
+
 async def look(endpoint):
-    """One entry per face in view: the enrolled name if clearly matched, else None. None overall = no result."""
+    """One entry per face in view: (enrolled name, "face" or "face_weak"), or None if unmatched. None overall = no result."""
     try:
         jpeg = await vision.fresh_snapshot(endpoint)
         if jpeg is None:
@@ -39,22 +47,8 @@ async def look(endpoint):
         faces = await face_identity.match_faces(jpeg, _host())
         if faces is None:
             return None
-        return [face_identity.confirmed_candidate([f]) for f in faces]
+        return [_match(f) for f in faces]
     except (OSError, ValueError, TypeError, KeyError, TimeoutError, json.JSONDecodeError) as error:
         print("face match unavailable:", type(error).__name__, flush=True)
         return None
 
-
-def fuse(voice, faces):
-    """(name, level). level: confident | heard | seen | conflict | unknown."""
-    faces = faces or []
-    seen = [f for f in faces if f]
-    if voice:
-        if any(f.casefold() == voice.casefold() for f in seen):
-            return voice, "confident" if len(faces) == 1 else "heard"      # several faces: visible is not "the one speaking"
-        if seen:
-            return "", "conflict"
-        return voice, "heard"
-    if len(faces) == 1 and seen:
-        return seen[0][:1].upper() + seen[0][1:], "seen"
-    return "", "unknown"

@@ -10,7 +10,7 @@ MIN_SIMILARITY = 0.85
 MIN_MARGIN = 0.10
 
 
-def confirmed_candidate(faces):
+def confirmed_candidate(faces, min_similarity=MIN_SIMILARITY):
     """One clearly matched face, with separation from the next enrolled subject (other photos of the same subject don't count)."""
     if len(faces) != 1 or not faces[0]:
         return None
@@ -19,7 +19,7 @@ def confirmed_candidate(faces):
     score = float(first["similarity"])
     others = [item for item in rest if item["subject"].casefold() != name.casefold()]
     runner_up = float(others[0]["similarity"]) if others else 0.0
-    if score >= MIN_SIMILARITY and score - runner_up >= MIN_MARGIN and re.fullmatch(r"[^\W\d_][\w .'-]{0,39}", name):
+    if score >= min_similarity and score - runner_up >= MIN_MARGIN and re.fullmatch(r"[^\W\d_][\w .'-]{0,39}", name):
         return name.replace("_", " ")
     return None
 
