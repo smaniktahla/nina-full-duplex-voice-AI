@@ -312,7 +312,7 @@ def test_identity_never_reaches_permissions_or_scheduling():
     live = os.path.join(os.path.dirname(__file__), "..", "live")
     users = [os.path.relpath(os.path.join(d, f), live) for d, _, files in os.walk(live) for f in files
              if f.endswith(".py") and re.search(r"^import presence|^from presence|belief\.", open(os.path.join(d, f)).read(), re.M)]
-    assert sorted(users) == ["presence.py", "server.py"]                     # the tracker itself and the reply server
+    assert sorted(users) == ["memory.py", "presence.py", "server.py"]        # tracker, reply server, and what the reply may recall
     start = SERVER.index("One scheduling turn.")
     scheduling = SERVER[start:SERVER.index("tools_mod.schedule_request(self.http, text, who)", start)]
     assert 'getattr(self, "spk"' in scheduling and "belief" not in scheduling

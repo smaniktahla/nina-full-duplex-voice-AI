@@ -11,7 +11,7 @@ import uuid
 from .store import Store
 
 EVIDENCE_KEEP_S = 24 * 3600         # who was where is presence data: keep it briefly
-UNCONFIRMED_KEEP_S = 30 * 86400     # claims never attributed to an established person
+UNCONFIRMED_KEEP_S = 30 * 86400     # claims never remembered (held); remembered and legacy ones stay until forgotten
 
 
 class Records:
@@ -121,6 +121,32 @@ class Records:
         with self.db:
             self.db.execute("UPDATE claim SET details=? WHERE id=?", (json.dumps(dict(json.loads(row[0]), **changes)), claim_id))
 
+    def import_legacy(self, facts):
+        """Facts saved before claims existed: brought in once, unowned and unused until assigned."""
+        if self.db.execute("SELECT 1 FROM entity WHERE id='meta:legacy-imported'").fetchone():
+            return 0
+        for fact in facts:
+            self.claim("legacy", "", fact[:300], details={"legacy": True, "promoted": False})
+        now = time.time()
+        with self.db:
+            self.db.execute("INSERT INTO entity VALUES ('meta:legacy-imported','meta','legacy facts imported','[]','{}',?,?)", (now, now))
+        return len(facts)
+
+    def assign(self, claim_id, person_id):
+        """The owner says whose a fact is; None means the household's."""
+        row = self.db.execute("SELECT details FROM claim WHERE id=?", (claim_id,)).fetchone()
+        if not row:
+            return False
+        details = dict(json.loads(row[0]), promoted=True, household=person_id is None)
+        with self.db:
+            self.db.execute("UPDATE claim SET subject_id=?, details=? WHERE id=?", (person_id, json.dumps(details), claim_id))
+        return True
+
+    def delete_claim(self, claim_id):
+        with self.db:
+            self.db.execute("DELETE FROM attribution WHERE claim_id=?", (claim_id,))
+            self.db.execute("DELETE FROM claim WHERE id=?", (claim_id,))
+
     def forget(self, words):
         """The speaker asked for it to be forgotten: delete, don't just mark."""
         ids = [(r[0],) for r in self.db.execute("SELECT id FROM claim WHERE instr(lower(statement), lower(?))", (words,))]
@@ -140,7 +166,7 @@ class Records:
             self.db.execute("DELETE FROM continuity WHERE seen_at < ?", (now - EVIDENCE_KEEP_S,))
             self.db.execute("DELETE FROM evidence WHERE at < ?", (now - EVIDENCE_KEEP_S,))
             self.db.execute("DELETE FROM belief WHERE updated_at < ?", (now - EVIDENCE_KEEP_S,))
-            old = self.db.execute("""SELECT id FROM claim c WHERE at < ? AND NOT EXISTS
-                (SELECT 1 FROM attribution a WHERE a.claim_id = c.id AND a.level = 'established')""", (now - UNCONFIRMED_KEEP_S,)).fetchall()
+            old = self.db.execute("""SELECT id FROM claim WHERE at < ? AND json_extract(details, '$.promoted') IS NOT 1
+                AND json_extract(details, '$.legacy') IS NOT 1""", (now - UNCONFIRMED_KEEP_S,)).fetchall()
             self.db.executemany("DELETE FROM attribution WHERE claim_id=?", old)
             self.db.executemany("DELETE FROM claim WHERE id=?", old)

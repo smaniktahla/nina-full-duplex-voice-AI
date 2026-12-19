@@ -356,6 +356,10 @@ def hold(belief, fact, t, household_fact=False):
         speaker = belief.person(name)[1] if name else None
         subject = speaker if PERSONAL.search(fact) else next(
             (belief.person(k)[1] for k in belief.known if k in re.findall(r"\w+", fact.casefold())), None)
+        if (household_fact or established) and any(
+                c["statement"] == fact[:300] and c["subject_id"] == subject and c["details"].get("promoted")
+                for c in belief._safe(lambda: belief.records.claims(limit=-1)) or []):
+            return text                                                      # already remembered
         cid = belief._safe(belief.records.claim, belief.interaction, belief.screen, fact[:300], subject,
                            {"household": household_fact, "promoted": household_fact or established})
         if cid:

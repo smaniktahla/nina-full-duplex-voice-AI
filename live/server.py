@@ -46,6 +46,7 @@ import tools as tools_mod                                                       
 import vision  # noqa: E402
 import identity  # noqa: E402
 import presence  # noqa: E402
+import memory  # noqa: E402
 import questions  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
@@ -122,6 +123,7 @@ def world_records():
             r = Records()
             r.seed(store.list_profiles())
             r.purge()
+            r.import_legacy(load_facts())
             _records = r
         except Exception as e:                                                # noqa: BLE001
             log("people records unavailable:", type(e).__name__)
@@ -141,12 +143,6 @@ def load_facts():
         return list(json.load(open(PROFILE)).get("facts", []))
     except Exception:                                                     # noqa: BLE001
         return []
-
-
-def save_facts(facts):
-    os.makedirs(os.path.dirname(PROFILE), exist_ok=True)
-    json.dump({"facts": facts}, open(PROFILE, "w"), indent=1)
-    os.chmod(PROFILE, 0o600)
 
 
 PLAYBACK_MARGIN_S = float(os.environ.get("PROACTIVE_PLAYBACK_MARGIN", "0.5"))
@@ -292,9 +288,10 @@ class Session:
         self.direct_reply = False
         self.camera_request = None
         self.pol = PromptPolicy("append_state", CFG["sentinel"], CFG["tick_ms"])
-        facts = load_facts()
+        facts = memory.facts_for(world_records())                        # nobody is identified yet: household facts only
+        self.told = None                                                   # (person, conversation) last given personal facts
         self.pol.sys = chat("system", system_prompt(CFG["sentinel"], CFG["tick_ms"], True) + LIVE_NOTE
-                            + (("\nWHAT YOU KNOW ABOUT THE USER (long-term memory, use it; don't recite it unprompted):\n- " + "\n- ".join(facts)) if facts else ""))
+                            + (("\nHOUSEHOLD FACTS (long-term memory, use them; don't recite them unprompted):\n- " + "\n- ".join(facts)) if facts else ""))
         self.user_buf, self.last_word_ms, self.note_once, self.answer_open = "", 0.0, "", False
         self.held_n = 0                                                  # replies held back while the user was mid-utterance and not yet re-asked (see the tick)
 
@@ -567,8 +564,10 @@ class Session:
     async def respond(self, gen, rid, user_said):
         t0 = time.perf_counter()
         me = asyncio.current_task()
-        note = "\n".join(x for x in (self.note_once, await self.who_is_here()) if x)
-        prompt = responder.build_prompt(chat, THINK_PREFIX, responder.persona(load_facts()), self.convo, user_said or "(the user said something unclear)",
+        line = await self.who_is_here()
+        facts, withheld = self.recall()
+        note = "\n".join(x for x in (self.note_once, line, withheld) if x)
+        prompt = responder.build_prompt(chat, THINK_PREFIX, responder.persona(facts), self.convo, user_said or "(the user said something unclear)",
                                         note)
         body = {"prompt": prompt, "n_predict": 120, "temperature": 0.4, "cache_prompt": True, "stream": True, "stop": ["<|im_end|>"]}
         if self.sh.voice_slot >= 0:
@@ -768,21 +767,16 @@ class Session:
             kept = presence.hold(self.belief, arg, now, household_fact=not presence.is_personal(arg, known_names()))
             if kept is None:
                 log("HELD (identity not established):", who["level"])
+                self.loop.call_soon(self.say_held, who["name"] if who["level"] != "conflict" else "", self.gen)
                 return
-            arg = kept
-            facts = load_facts()
-            if arg not in facts:
-                facts.append(arg[:300])
-                save_facts(facts[-60:])
-                log("REMEMBERED:", arg[:120])
-                self.sess.emit("remembered", fact=arg[:120])
+            log("REMEMBERED:", kept[:120])
+            self.sess.emit("remembered", fact=kept[:120])
             return
         if action == "forget" and arg:
-            keep = [f for f in load_facts() if arg.lower() not in f.lower()]
-            save_facts(keep)
-            if world_records():
-                world_records().forget(arg)
-            log("FORGOT facts matching:", arg)
+            result = memory.forget(world_records(), self.belief, self.now() / 1000, arg)
+            if result == "several":
+                self.note_once = "{several things on file match that, so nothing was deleted: ask which one they mean}"
+            log("FORGET:", result)
             return
         m = re.match(r"#?(\d+)\s*(.*)$", arg, re.S)
         if not m:
@@ -1326,12 +1320,34 @@ class Session:
         log("IDENTITY %s %.2f from %s" % (a["level"], a["score"], "+".join(s for s, _ in a["sources"]) or "-"))   # no names in logs
         return self.belief.note(now)
 
+    def recall(self):
+        """(facts the reply may use, note about withheld ones). Drops history that held someone else's personal facts."""
+        now, records = self.now() / 1000, world_records()
+        person, a = memory.established(self.belief, now), self.belief.assess(now)
+        if self.told:
+            owner, conversation = self.told
+            if (self.belief.interaction != conversation or self.belief.crowded(now) or a["level"] == "conflict"
+                    or a["name"] and self.belief.person(a["name"])[1] != owner):
+                self.convo, self.told = [], None
+        facts = memory.facts_for(records, person)
+        if person and facts != memory.facts_for(records):
+            self.told = (person, self.belief.interaction)
+        return facts, memory.locked_note(memory.locked(records, self.belief, now))
+
+    def say_held(self, name, gen):
+        """Tell them a personal fact was not saved to their memory yet, and ask who they are."""
+        if gen != self.gen:
+            return
+        text = "I'll hold on to that until I'm sure who you are." + (" Are you %s?" % name if name else "")
+        self.speak(text, final=True)
+        self.set_state("SPEAKING")
+        self.convo_add("assistant", text)
+        asyncio.ensure_future(self.send(t="assistant", text=text))
+
     def keep_released(self):
         """Facts held for this interaction become long-term once the person is established."""
         new = presence.release(self.belief, self.now() / 1000)
         if new:
-            facts = load_facts()
-            save_facts((facts + [f for f in new if f not in facts])[-60:])
             log("REMEMBERED %d held fact(s): identity now established" % len(new))
 
     async def say_who(self, endpoint, asked):
@@ -1496,6 +1512,8 @@ class Session:
                         self.dashboard_task = None
                         if not self.typed_last:                                         # typed words: never borrow the last speaker
                             self.belief, self.typed_last = presence.Belief(known_names(), world_records()), True
+                            if self.told:
+                                self.convo, self.told = [], None
                             self.belief.continuity = None                               # typing says nothing about who is at a screen
                         self.spk = self.spk_task = self.face_task = None
                         await self.activate("typed")
