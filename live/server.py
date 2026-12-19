@@ -45,6 +45,7 @@ from needle_voice import navigation_ops, random_ops                             
 import tools as tools_mod                                                                  # noqa: E402
 import vision  # noqa: E402
 import identity  # noqa: E402
+import questions  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
 import frigate_vision  # noqa: E402
@@ -238,9 +239,12 @@ class Session:
             return "vision", text
         if frigate_vision.intent(text):
             return "frigate", text
+        if questions.who_asked(text):
+            return "who", text
         return None
 
     def reset_conv(self):
+        self.question_due = False          # a direct question the tick model has not answered yet
         self.route_offer = None
         self.event_trip = None
         self.dashboard_task = None
@@ -375,6 +379,7 @@ class Session:
             self.camera_request = self.camera_intent(text)
             if len(text.split()) >= 2:
                 self.sess.on_user_utterance(text)
+            self.question_due = self.sess.state == ACTIVE and questions.direct_question(text)
             self.barge_fired = False
             if self.duck:
                 self.duck = False
@@ -859,11 +864,15 @@ class Session:
             self.answer_open = False
             self.cont_n = 0
         camera_request = self.camera_request or self.camera_intent(self.user_buf)
-        if camera_request:
+        here = proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None))
+        if camera_request and (camera_request[0] != "who" or identity.enabled(here)):      # no camera to answer "who": let the model reply
             if silent_ms >= CFG["tick_ms"] and not speaking and not self.stt.in_utt and not self.stt.pending:
                 kind, argument = camera_request
                 self.camera_request = None
-                self.user_buf = ""
+                self.user_buf, self.question_due = "", False
+                if kind == "who":
+                    await self.say_who(here, argument)
+                    return
                 self.sess.add_turn("user", self.last_final or argument)
                 self.start_tool(kind, argument)
                 if kind == "frigate" and frigate_vision.choose_tool(argument)["tool"] != "analyze_camera_image":   # clip/history lookups take 10-20 s: say so (as weather and calendar do); a snapshot answers in ~2 s
@@ -953,6 +962,9 @@ class Session:
                 elif (kind == "silent" and not text and self.user_buf and p_s < CFG["gate_hi"] and silent_ms >= CFG["tick_ms"]
                       and not self.stt.in_utt and not self.stt.pending):
                     note = "speak-gate"
+                elif (kind == "silent" and self.question_due and not text and self.user_buf and silent_ms >= CFG["tick_ms"]
+                      and not self.stt.in_utt and not self.stt.pending):
+                    note = "speak-gate"                                      # a plain question in an open conversation gets an answer
                 elif kind != "silent" and p_s >= CFG["gate_lo"]:
                     kind, out, note = "silent", "", "forced-silence"
         if note == "continue":
@@ -988,6 +1000,9 @@ class Session:
             (" [@%s %s]" % (tool.group(1), tool.group(2)[:50])) if tool else "", p_s, note, r["ms"]))
         if kind == "speech" or tool:
             self.held_n = 0
+            self.question_due = False
+        elif note == "speak-gate":
+            self.question_due = False                                        # asked once; don't force again every tick
         hist = (out + (" @%s %s" % (tool.group(1), tool.group(2).strip()) if tool else "")).strip()
         self.pol.commit(text, text, hist, "speech" if hist else "silent")
         if tool:
@@ -1247,6 +1262,29 @@ class Session:
         voice = spk.get("name", "") if spk and now - spk["t"] < 30 else ""
         faces = face["faces"] if face and now - face["t"] < identity.FACE_TTL_S else None
         return identity.fuse(voice, faces)
+
+    async def say_who(self, endpoint, asked):
+        """"Who is it?" from this screen's camera. Says only what the camera (and, as a hint, the voice) matched."""
+        gen, task = self.gen, getattr(self, "spk_task", None)
+        said = self.last_final or asked
+        if task is not None and not task.done():
+            await asyncio.wait({task}, timeout=1.0)
+        faces = await identity.look(endpoint)
+        if gen != self.gen:                                                  # interrupted while looking
+            return
+        spk = getattr(self, "spk", None)
+        voice = spk.get("name", "") if spk and self.now() / 1000 - spk["t"] < 30 else ""
+        reply = questions.who_answer(faces, voice, about_self=bool(re.search(r"\b(i|am i)\b", asked.lower())))
+        log("WHO %s: %s faces" % (endpoint, "no result" if faces is None else len(faces)))          # no names in logs
+        self.direct_reply = True
+        self.sess.add_turn("user", said)
+        self.sess.add_turn("assistant", reply)
+        self.convo_add("user", said)
+        self.convo_add("assistant", reply)
+        self.pol.commit("", "", reply, "speech")
+        self.speak(reply, final=True)
+        self.set_state("SPEAKING")
+        await self.send(t="assistant", text=reply)
 
     async def label_speaker(self, uid, audio):
         """Who said utterance `uid`? Evidence for the transcript label and the reply prompt only (no routing, no permissions)."""

@@ -49,7 +49,7 @@ def configured():
 def requested(text):
     words = " ".join(re.findall(r"[a-z]+", text.lower()))
     return configured() and bool(re.fullmatch(
-        r"(?:(?:hey )?nina )?(?:so )?(?:(?:what do you see|what can you see|(?:describe|tell me) what you see)(?: right now)?)",
+        r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:what do you see|what can you see|(?:describe|tell me) what you see)(?: right now)?)",
         words,
     ))
 
