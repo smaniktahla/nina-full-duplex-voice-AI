@@ -1,6 +1,6 @@
 {
   "uuid": "kiosk-stats@homelab",
   "name": "Kiosk stats",
-  "description": "CPU, RAM and disk use in the top bar. Reads /proc and statfs directly, no subprocesses.",
+  "description": "CPU, RAM, disk, network throughput, gateway latency and Wi-Fi strength. Network indicator by Codex.",
   "shell-version": ["48", "49", "50"]
 }

@@ -1,3 +1,4 @@
+<!-- Author: Salil | Contributors: Codex | Requested by: Salil | Created: 2026-11-15 | Last revised by: Codex | Status: Active -->
 # Kiosk host configuration
 
 Host-side setup for the two wall/desk kiosks that run the Nina kiosk client
@@ -141,10 +142,23 @@ files after a crash).
 
 ## `kiosk-stats` top-bar widget (both kiosks)
 
-`common/kiosk-stats@homelab/` is a small GNOME Shell extension that shows `CPU 35%  RAM 2.1/11G  Disk 23%`
-in the top bar (refreshed every 3 s; amber at 85 %, red at 95 % on any of the three). It reads `/proc` and
-statfs in-process, so it adds almost no load to these two-core boxes. The bar is hidden while Chrome is
-fullscreen: swipe down or press Esc to leave fullscreen and it is there.
+The GNOME Shell extension in `common/kiosk-stats@homelab/` updates the top bar every three seconds.
+Leave Chrome fullscreen to see it. CPU, RAM and disk turn amber at 85% and red at 95%.
+
+`Wi-Fi -63 dBm  15 ms  ↓1.9 ↑0.7 Mbps` shows signal strength, local gateway latency and
+actual receive/transmit rates on the preferred IPv4 default interface. Wired links show
+`LAN`. Idle links can read zero. The widget reads Linux network counters and sends one
+asynchronous ICMP echo to the gateway about every six seconds using `/usr/bin/ping`.
+It shows median latency among replies from the last five attempts and flags missed replies.
+A gateway that blocks ICMP can show “No reply” even when browsing works.
+
+| Network color | Any one of these conditions |
+| --- | --- |
+| Red | No default route, at least two missed replies, latency ≥150 ms or signal ≤−80 dBm |
+| Amber | One missed reply, latency ≥50 ms or signal ≤−70 dBm, unless already red |
+| Green | No warning threshold reached |
+
+Run `gjs -m kiosk-host/test-network.js` from the repository root to check the display logic.
 
 Install as the kiosk user (no root needed on the CN60):
 

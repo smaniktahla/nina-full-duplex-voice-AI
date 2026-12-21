@@ -1,6 +1,4 @@
-// Kiosk stats: "CPU 35%  RAM 2.1/11G  Disk 23%" in the GNOME top bar.
-// Reads /proc/stat, /proc/meminfo and statfs in-process (no subprocess), refreshed every INTERVAL_S.
-// Turns amber at WARN percent and red at CRIT percent on any of the three.
+// Author: Salil | Contributors: Codex | Network indicator by Codex
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import GObject from 'gi://GObject';
@@ -9,6 +7,8 @@ import Clutter from 'gi://Clutter';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
+
+import {sample, latency, display} from './network.js';
 
 const INTERVAL_S = 3;
 const WARN = 85;
@@ -27,7 +27,14 @@ class KioskStatsIndicator extends PanelMenu.Button {
     _init() {
         super._init(0.0, 'Kiosk stats', true);
         this._label = new St.Label({text: 'CPU --', y_align: Clutter.ActorAlign.CENTER});
-        this.add_child(this._label);
+        this._net = new St.Label({y_align: Clutter.ActorAlign.CENTER});
+        const box = new St.BoxLayout();
+        box.add_child(this._label);
+        box.add_child(this._net);
+        this.add_child(box);
+        this._last = null;
+        this._probes = [];
+        this._next = 0;
         this._prev = null;
         this._update();
         this._timer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, INTERVAL_S, () => {
@@ -65,6 +72,51 @@ class KioskStatsIndicator extends PanelMenu.Button {
         return size ? Math.round(100 * (size - free) / size) : 0;
     }
 
+    _network() {
+        const current = sample(readText('/proc/net/route'), readText('/proc/net/dev'),
+            readText('/proc/net/wireless'), GLib.get_monotonic_time());
+        if (current?.iface !== this._last?.iface || current?.gateway !== this._last?.gateway) {
+            this._probes = [];
+            this._last = null;
+            this._next = 0;
+        }
+        const [text, level] = display(current, this._last, this._probes);
+        this._last = current;
+        this._net.set_text('   ' + text);
+        this._net.set_style(['color: #72dba5;', 'color: #ffb454;', 'color: #ff6666;'][level]);
+        if (current && current.time >= this._next && !this._pending) {
+            this._next = current.time + 6000000;
+            this._probe(current.gateway, this._probes);
+        }
+    }
+
+    async _probe(gateway, probes) {
+        this._pending = true;
+        try {
+            const launcher = new Gio.SubprocessLauncher({flags:
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE});
+            launcher.setenv('LC_ALL', 'C', true);
+            const ping = launcher.spawnv(['/usr/bin/ping', '-n', '-c', '1', '-W', '1', gateway]);
+            const output = await new Promise((resolve, reject) => {
+                ping.communicate_utf8_async(null, null, (proc, result) => {
+                    try {
+                        resolve(proc.communicate_utf8_finish(result)[1]);
+                    } catch (error) {
+                        reject(error);
+                    }
+                });
+            });
+            probes.push(latency(output));
+            if (probes.length > 5)
+                probes.shift();
+        } catch {
+            // A missing ping utility must not break the traffic counters.
+            probes.length = 0;
+        } finally {
+            this._pending = false;
+        }
+    }
+
     _update() {
         try {
             const cpu = this._cpu();
@@ -75,6 +127,11 @@ class KioskStatsIndicator extends PanelMenu.Button {
             this._label.set_style(worst >= CRIT ? 'color: #ff5555;' : worst >= WARN ? 'color: #ffb454;' : null);
         } catch (e) {
             this._label.set_text('stats n/a');
+        }
+        try {
+            this._network();
+        } catch {
+            this._net.set_text('   Net n/a');
         }
     }
 
