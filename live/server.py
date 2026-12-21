@@ -769,8 +769,8 @@ class Session:
                 log("HELD (identity not established):", who["level"])
                 self.loop.call_soon(self.say_held, who["name"] if who["level"] != "conflict" else "", self.gen)
                 return
-            log("REMEMBERED:", kept[:120])
-            self.sess.emit("remembered", fact=kept[:120])
+            log("REMEMBERED a fact (%d chars)" % len(kept))                  # the text itself is not written to logs
+            self.sess.emit("remembered")
             return
         if action == "forget" and arg:
             result = memory.forget(world_records(), self.belief, self.now() / 1000, arg)
