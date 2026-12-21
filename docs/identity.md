@@ -79,3 +79,16 @@ Screens listed in `face_match_screens` (private `household.json`, or env `NINA_F
 embedding or score is stored; logs carry levels and counts, not names. A face counts when its best subject beats the next
 *different* subject by 0.10, so the CompreFace helper must ask for many predictions (`prediction_count=100`). Enrolment is done
 by the owner in CompreFace; the subject name must equal the voice profile's display name. Off switch: remove the screen.
+
+## Retention
+
+Four kinds of data, four separate policies (`live/retention.py`; set `"retention"` in `household.json` or env `NINA_RETENTION` as JSON). The defaults are the behaviour before this existed, so nothing changes until a value is set. 0 or a bad value falls back to the default.
+
+| Data | Policy | Default |
+|---|---|---|
+| Enrollment (voice profiles, enrollment photos) | Never expired by code; removed by hand only | n/a |
+| Temporary identity evidence (evidence, beliefs, presence continuity) | `identity_s` seconds, purged hourly | 86400 |
+| Claims never confirmed as remembered | `claims_days` days; remembered and legacy claims stay until forgotten | 30 |
+| Diagnostic logs (server log, session telemetry) | `log_days` days, applied only by `scripts/rotate_logs.py` | 7 |
+
+`scripts/rotate_logs.py` is a dry run by default and is not scheduled. `--rotate` archives a log into a dated `.gz` (copy, then empty the original) and deletes nothing; `--prune` deletes only archives it made that are older than `log_days`. Log lines carry no dates, so age is the archive's date. Remembered fact text is no longer written to the server log or session telemetry.

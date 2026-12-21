@@ -49,6 +49,7 @@ DEFAULTS = {
     "world_cameras": {},                        # world model (live/world/): {"Camera_Id": "place name"} allow-list; empty = off. Cameras in frigate_hidden are always excluded
     "endpoint_cameras": {},                     # "what do you see": {endpoint name: "http://host:8769/snapshot.jpg" or "ssh:user@host"}, endpoint names as in NINA_ENDPOINT_NAMES; env NINA_ENDPOINT_CAMERAS (JSON). Empty = the one NINA_CAMERA_SSH camera for everyone
     "face_match_screens": [],                   # endpoint names where speaking also checks that screen's camera against enrolled faces (needs endpoint_cameras and NINA_COMPREFACE_SSH); empty = off
+    "retention": {},                            # separate retention policies, see docs/identity.md (retention.DEFAULTS); empty = today's behaviour
     "identity_continuity": {},                  # trial timeouts for restored identity, see docs/identity.md (presence.TRIAL)
     "timezone": "America/New_York",             # note dates/times are written in this zone
 }

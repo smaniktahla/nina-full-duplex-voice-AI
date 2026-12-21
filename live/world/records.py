@@ -10,8 +10,7 @@ import uuid
 
 from .store import Store
 
-EVIDENCE_KEEP_S = 24 * 3600         # who was where is presence data: keep it briefly
-UNCONFIRMED_KEEP_S = 30 * 86400     # claims never remembered (held); remembered and legacy ones stay until forgotten
+import retention                                                # noqa: E402  (live/ is on the path; limits come from the "retention" setting)
 
 
 class Records:
@@ -162,11 +161,13 @@ class Records:
     def purge(self, now=None):
         now = now or time.time()
         self.purged_at = now
+        limits = retention.config()
+        keep, unconfirmed = limits["identity_s"], limits["claims_days"] * 86400
         with self.db:
-            self.db.execute("DELETE FROM continuity WHERE seen_at < ?", (now - EVIDENCE_KEEP_S,))
-            self.db.execute("DELETE FROM evidence WHERE at < ?", (now - EVIDENCE_KEEP_S,))
-            self.db.execute("DELETE FROM belief WHERE updated_at < ?", (now - EVIDENCE_KEEP_S,))
+            self.db.execute("DELETE FROM continuity WHERE seen_at < ?", (now - keep,))
+            self.db.execute("DELETE FROM evidence WHERE at < ?", (now - keep,))
+            self.db.execute("DELETE FROM belief WHERE updated_at < ?", (now - keep,))
             old = self.db.execute("""SELECT id FROM claim WHERE at < ? AND json_extract(details, '$.promoted') IS NOT 1
-                AND json_extract(details, '$.legacy') IS NOT 1""", (now - UNCONFIRMED_KEEP_S,)).fetchall()
+                AND json_extract(details, '$.legacy') IS NOT 1""", (now - unconfirmed,)).fetchall()
             self.db.executemany("DELETE FROM attribution WHERE claim_id=?", old)
             self.db.executemany("DELETE FROM claim WHERE id=?", old)
