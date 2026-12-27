@@ -21,6 +21,7 @@ small{color:var(--mut)}pre{background:var(--bg);border:1px solid var(--line);bor
 <div id="cards"></div>
 <div id="home"></div>
 <div id="system"></div>
+<div id="speakers"></div>
 <div class="card"><h2>Review and save</h2>
   <div class="row"><button id="rev">Review changes</button><button id="save" disabled>Save</button></div>
   <pre id="diff" hidden></pre><div id="out" class="res"></div>
@@ -131,5 +132,17 @@ function buildSystem(){const root=$("system");root.textContent="";
    if(x.fix){const p=mk("pre",x.fix);e.appendChild(p)}list.appendChild(e)}}}
 const _collect2=collect;
 collect=function(){const r=_collect2();for(const k in flagIn){if(flagIn[k].value.trim())r.env[k]=flagIn[k].value.trim()}return r};
-(async()=>{S=await api("/api/setup/state");build();buildHome();buildSystem()})();
+// ---------------------------------------------------------------- Phase 4: speaker enrollment (status only; recording happens on the main page)
+async function buildSpeakers(){const root=$("speakers");root.textContent="";const c=mk("div",null,"card");c.appendChild(mk("h2","Speaker recognition"));
+ let d;try{d=await api("/api/setup/speakers")}catch(e){d=null}
+ if(!d||d.error){c.appendChild(mk("small","Status unavailable."));root.appendChild(c);return}
+ c.appendChild(mk("small","Nina can tell household members apart by voice. Voiceprints are biometric data: they stay on this machine, each person (or a parent, for a child) must agree to be recorded, and everything for a person can be deleted."));
+ const st=mk("div");st.appendChild(mk("span",d.enabled?"Enabled":"Turned off (SPEAKER_ID=off)","res "+(d.enabled?"ok":"bad")));st.appendChild(document.createTextNode("  "));
+ st.appendChild(mk("span",d.python_ok?"Enrollment environment found":"Enrollment python missing at "+d.python,"res "+(d.python_ok?"ok":"bad")));c.appendChild(st);
+ const l=mk("div",null,"map");if(!d.profiles.length)l.appendChild(mk("div","No one is enrolled yet."));
+ for(const p of d.profiles)l.appendChild(mk("div",p.name+" ("+p.role+", "+p.samples+" voice samples)"));
+ for(const p of d.pending)l.appendChild(mk("div",p.id+": "+p.seconds+" s recorded, voiceprint not built yet"));
+ c.appendChild(l);const a=document.createElement("a");a.href="/#enr";a.textContent="Open voice enrollment (record, build, delete)";a.className="btn";c.appendChild(a);
+ root.appendChild(c)}
+(async()=>{S=await api("/api/setup/state");build();buildHome();buildSystem();buildSpeakers()})();
 </script></main></body></html>
