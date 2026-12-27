@@ -27,7 +27,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: python -m compileall -q duplex live needle-voice bench.py rescore.py analyze_hybrid.py endpoint_eval.py
       - run: pip install ruff && ruff check --select E9,F63,F7,F82 .      # real errors only (syntax, undefined names), not style
-      - run: bash -n live/run.sh live/ops/apply_parallel2.sh scripts/check_no_secrets.sh
+      - run: bash -n live/run.sh live/ops/apply_parallel2.sh scripts/check_no_secrets.sh scripts/auto_deploy.sh
       - run: node --version && python scripts/check_js.py
   secrets:
     name: No secrets or private files

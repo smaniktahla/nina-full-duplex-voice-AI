@@ -115,6 +115,11 @@ without re-encoding (about 1% CPU) and thins them to 5 fps.
 Reads the Kinect RGB stream served locally on port 8768 by the existing Kinect capture service.
 The older `kiosk-kinect-wake` service (Kinect motion plus a Frigate person check) is superseded.
 
+### CN60 webcam mic buffer
+
+If PipeWire is busy on the CN60 and `pw-top` shows the webcam mic's `ERR` count climbing, install
+`cn60/61-nina-webcam-mic.conf` (instructions in the file). It raises that mic's ALSA period and headroom.
+
 ## N5105: XFCE
 
 - XFCE shows its Display dialog when the monitor re-announces itself after an
