@@ -176,3 +176,64 @@ def test_discover_route_against_fake_ha():
             r = await c.post("/api/setup/discover", json={"values": {"ha_url": url}, "env": {}}, headers=H)
             assert r.status == 400
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------- phase 3: runtime flags and the system check
+from setup_wizard import doctor, flags                                            # noqa: E402
+
+
+def test_flag_validation():
+    c, e = flags.validate_flags({"TTS": "piper", "WAKE": "off", "KOKORO_SPEED": "1.25", "TIMEOUT": "30", "RESPONDER": "1", "STT_MODEL": ""})
+    assert not e and c == {"TTS": "piper", "WAKE": "off", "KOKORO_SPEED": "1.25", "TIMEOUT": "30", "RESPONDER": "1"}
+    _, e = flags.validate_flags({"TTS": "espeak", "WAKE": "computer", "KOKORO_SPEED": "9", "TIMEOUT": "1", "SENS": "x", "PORT": "1", "HA_TOKEN": "t"})
+    assert set(e) == {"TTS", "WAKE", "KOKORO_SPEED", "TIMEOUT", "SENS", "PORT", "HA_TOKEN"}
+
+
+def test_flags_written_to_env_preserving_other_lines():
+    reset()
+    open(core.env_path(), "w").write("# keep me\nKIOSK_PORT=8770\nRESPONDER=0\n")
+    r = core.apply({}, {"RESPONDER": "1", "WAKE": "hey_jarvis", "TTS": ""})
+    assert r["ok"]
+    env = open(core.env_path()).read()
+    assert "# keep me" in env and "KIOSK_PORT=8770" in env and "RESPONDER=1" in env and "RESPONDER=0" not in env and "WAKE=hey_jarvis" in env
+    assert core.state()["flags"]["WAKE"] == "hey_jarvis" and core.state()["flags"]["TTS"] == ""
+    assert not core.apply({}, {"TTS": "bogus"})["ok"]
+
+
+def test_doctor_reports_and_never_mutates(monkeypatch):
+    reset()
+    before = sorted(os.listdir(D))
+    async def go():
+        import aiohttp
+        async with aiohttp.ClientSession() as s:
+            return await doctor.run_all(s)
+    d = asyncio.run(go())
+    ids = {c["id"]: c for c in d["checks"]}
+    assert set(ids) >= {"cert", "voice", "admin", "perms", "config", "service", "speaker", "llama", "wake"}
+    assert ids["config"]["status"] == "warn" and "household.json" in ids["config"]["detail"]
+    assert d["overall"] in ("warn", "fail")
+    assert sorted(os.listdir(D)) == before                                              # read-only
+    assert all(c["fix"] is None or isinstance(c["fix"], str) for c in d["checks"])
+
+
+def test_perms_check_flags_world_readable_env():
+    reset()
+    open(core.env_path(), "w").write("A=1\n")
+    os.chmod(core.env_path(), 0o644)
+    c = doctor.check_files()
+    assert c["status"] == "warn" and c["fix"].startswith("chmod 600")
+    os.chmod(core.env_path(), 0o600)
+    assert doctor.check_files()["status"] == "ok"
+
+
+def test_doctor_route_admin_only():
+    reset()
+    async def go():
+        async with TestClient(TestServer(_app())) as c:
+            assert (await c.get("/api/setup/doctor")).status == 401
+            await _login_as(c, "bob", "user")
+            assert (await c.get("/api/setup/doctor")).status == 403
+            await _login_as(c, "amy", "admin")
+            r = await c.get("/api/setup/doctor")
+            assert r.status == 200 and "checks" in await r.json()
+    asyncio.run(go())

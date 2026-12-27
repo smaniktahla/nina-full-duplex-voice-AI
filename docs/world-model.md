@@ -13,7 +13,8 @@ are excluded even if listed. The database is `~/.local/share/nina/world.sqlite3`
 
 ## What it stores
 Event id, camera, object label from a fixed list, start and end times, and camera coverage intervals. No images, boxes, zones, sub labels or
-identities. Events are removed 30 days after they were last seen.
+identities. Events are removed 30 days after they were last seen. People, identity evidence and claims are separate tables
+written by the voice server: see identity.md.
 
 ## Rules
 - Observations are immutable and keyed by event id and kind: replayed or reordered input changes nothing.

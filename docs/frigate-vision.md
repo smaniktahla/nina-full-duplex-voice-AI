@@ -46,3 +46,21 @@ Entries (timestamp, camera, label, sentence, links to Frigate's clip and thumbna
 ## Rollback
 Remove `vision_url` (or `NINA_FRIGATE_VISION_URL`) and restart `nina-voice.service`: camera questions switch off and everything else is unchanged.
 Stop the journal with `systemctl --user disable --now nina-journal.service`. `scripts/rollback_voice.sh` returns to the previous release.
+
+## "What do you see?" from the screen you are talking to (`live/vision.py`)
+
+The plain question ("what do you see", "what do you see right now") is answered by code, not by a model: it looks through the
+camera attached to the **screen that asked** and describes one frame with the local vision model. Named places ("what do you see
+in the driveway") still go to Frigate, above.
+
+Map each endpoint to its camera in the private `household.json` (or env `NINA_ENDPOINT_CAMERAS`, JSON):
+
+```json
+"endpoint_cameras": {"office": "http://<kiosk>:8769/snapshot.jpg", "kitchen": "ssh:<user>@<host>"}
+```
+
+Endpoint names are the ones in `NINA_ENDPOINT_NAMES` (the declared screen, else the peer address). A URL value is fetched
+directly (the kiosk's `webcam-mjpeg.service`, see `kiosk-host/cn60/`); an `ssh:` value runs the older snapshot-over-SSH hop.
+With a map, a screen that is not listed says "I don't have a camera on this screen" instead of borrowing another room's camera.
+With no map, the single `NINA_CAMERA_SSH` camera is used for everyone, as before. A camera that does not answer within 6 s
+(one retry) is reported as "the camera didn't answer", not as a vision-service failure.

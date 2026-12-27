@@ -10,10 +10,10 @@ from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import household                                                     # noqa: E402  (DEFAULTS only; the file path is resolved per call)
-from . import home                                                   # noqa: E402
+from . import flags as flagmod, home                                 # noqa: E402
 
 ENV_SECRETS = {"HA_TOKEN": "Home Assistant long-lived access token", "HERMES_API_KEY": "Hermes API server key"}
-ENV_KEYS = dict(ENV_SECRETS)                                         # later phases add plain flags (TTS, WAKE, RESPONDER ...)
+ENV_KEYS = dict(ENV_SECRETS)                                         # plain flags are validated by flags.py
 
 # Phase 1 edits the connection keys only; the other household keys pass through untouched.
 URL_KEYS = ("ha_url", "searx_url", "hermes_url", "docmost_mcp_url")
@@ -68,6 +68,7 @@ def state():
     env = parse_env(read_env_lines())
     return {"values": effective(), "defaults": {k: household.DEFAULTS[k] for k in ALL_KEYS},
             "secrets": {k: {"label": v, "set": bool(env.get(k) or os.environ.get(k))} for k, v in ENV_SECRETS.items()},
+            "flags": {k: (parse_env(read_env_lines()).get(k) or "") for k in flagmod.FLAGS}, "flag_info": flagmod.describe(), "flag_choices": flagmod.choices(),
             "household_exists": os.path.exists(household_path()), "env_exists": os.path.exists(env_path())}
 
 
@@ -138,7 +139,11 @@ def validate_env(env):
     clean, errors = {}, {}
     for k, v in (env or {}).items():
         v = "" if v is None else str(v).strip()
-        if k not in ENV_KEYS:
+        if k in flagmod.FLAGS:
+            fc, fe = flagmod.validate_flags({k: v})
+            clean.update(fc)
+            errors.update(fe)
+        elif k not in ENV_KEYS:
             errors[k] = "unknown setting"
         elif not ENV_LINE.match(k) or not v or re.search(r"\s", v) or len(v) > 4096:     # run.sh exports the raw line: no spaces or newlines
             errors[k] = "must be non-empty with no spaces or line breaks (leave blank to keep the current value)"
