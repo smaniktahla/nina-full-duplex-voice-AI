@@ -28,3 +28,9 @@ Runtime flags that must survive a redeploy (e.g. `RESPONDER=1`) go in the privat
 
 Merging does not deploy. See **docs/MIGRATION.md**: `scripts/deploy_voice.sh [ref] [--trial]` builds a release of a merged commit, switches `~/nina-current`, smoke-tests it and rolls back automatically on failure;
 `scripts/rollback_voice.sh [legacy]` goes back. Needle's copy inside Home Assistant is a separate, explicitly approved step.
+
+### Auto-deploy of `main` (AI2)
+`nina-autodeploy.timer` (user unit, every 5 min) runs `scripts/auto_deploy.sh`, which deploys `origin/main` with `deploy_voice.sh` (smoke test + automatic rollback) only when: CI is green on the commit, no connection is awake (`/api/activity`; kiosks stay connected asleep), the live release is itself a `main` commit (a branch/worktree release is never overwritten), the commit has not already failed, and the kill switch is absent. A failure opens an ATQ task. Merging still needs the usual review; this only removes the manual `deploy_voice.sh` step.
+- Kill switch: `touch ~/.local/share/nina/autodeploy.off` (remove to resume). Retry a failed commit: `rm ~/.local/share/nina/autodeploy.failed`. Log: `~/.local/share/nina/autodeploy.log`.
+- To test a branch live, deploy it by hand (`scripts/deploy_voice.sh <branch>`): the timer then stands down until you deploy `main` again.
+- Install once (needs your OK, it restarts production on every merge): `cp live/ops/nina-autodeploy.{service,timer} ~/.config/systemd/user/ && systemctl --user daemon-reload && systemctl --user enable --now nina-autodeploy.timer`. It needs one manual deploy of a release that contains `/api/activity` first.
