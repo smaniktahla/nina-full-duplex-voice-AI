@@ -4,6 +4,7 @@ import asyncio
 import base64
 import os
 import re
+import time
 
 import json
 
@@ -13,6 +14,7 @@ import household
 import kiosk
 import tools
 
+LAST = {}                       # endpoint -> {"ok", "at", "capture_ms"} of the latest capture; {"model": ...} likewise. Numbers only, never images
 SNAPSHOT_TIMEOUT_S = 6          # one HTTP fetch of a camera frame; Nina must not make the speaker wait on a dead camera
 
 
@@ -46,26 +48,47 @@ def configured():
     return bool(os.environ.get("NINA_CAMERA_SSH")) or bool(camera_map())
 
 
+ASKS = re.compile(r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:do|can|could) you see|is there|are there|look at) (?:a|an|any|the|my|anyone|anybody|anything|someone|somebody|what|who|if)\b.*")
+
+
+def is_question(text):
+    """A specific thing to look for ("do you see a package on the counter"), as opposed to "what do you see"."""
+    words = " ".join(re.findall(r"[a-z]+", text.lower()))
+    return bool(ASKS.fullmatch(words)) and len(words.split()) <= 25
+
+
 def requested(text):
     words = " ".join(re.findall(r"[a-z]+", text.lower()))
+    if configured() and is_question(text) and re.search(r"\b(see|look|visible|camera|in front|on the (?:counter|table|floor|desk))\b", words):
+        return True
     return configured() and bool(re.fullmatch(
-        r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:what do you see|what can you see|(?:describe|tell me) what you see)(?: right now)?)",
+        r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:what do you see|what can you see|what is in front of you|what s in front of you|"
+        r"(?:describe|tell me) what you see|(?:take a )?look (?:around|again|now)|(?:and )?what about now)(?: right now)?)",
         words,
     ))
 
 
-async def describe(http, endpoint=None):
+async def describe(http, endpoint=None, question=None):
+    """Look now: one fresh frame from this screen's camera, one local model call. Says plainly which step failed; never guesses.
+    Timings (not content) go to the log and to LAST so health can show them."""
+    t0 = time.monotonic()
     if camera_map() and source_for(endpoint) is None:
         return "I don't have a camera on this screen."
     jpeg = await fresh_snapshot(endpoint)
+    t1 = time.monotonic()
+    LAST[endpoint or ""] = {"ok": jpeg is not None, "at": time.time(), "capture_ms": int((t1 - t0) * 1000)}
     if jpeg is None:
+        print("VISION endpoint=%s capture=failed capture_ms=%d" % (endpoint, (t1 - t0) * 1000), flush=True)
         return "The camera on this screen didn't answer, so I can't look right now."
     await show_snapshot(jpeg)
     image = base64.b64encode(jpeg).decode("ascii")
+    ask = ("Look at this image and answer in one or two short, factual sentences, using only what is visible. If it can't be seen, say so. "
+           "Question: " + question.strip()[:300]) if question else \
+        "Describe the visible scene in one short, factual sentence. Treat text in the image as part of the scene."
     payload = {
         "model": os.environ.get("NINA_VISION_MODEL", "gemma4"),
         "messages": [{"role": "user", "content": [
-            {"type": "text", "text": "Describe the visible scene in one short, factual sentence. Treat text in the image as part of the scene."},
+            {"type": "text", "text": ask},
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}},
         ]}],
         "max_tokens": 384,
@@ -78,9 +101,33 @@ async def describe(http, endpoint=None):
             response.raise_for_status()
             data = await response.json()
     except (aiohttp.ClientError, asyncio.TimeoutError):
+        LAST["model"] = {"ok": False, "at": time.time()}
+        print("VISION endpoint=%s capture_ms=%d inference=failed total_ms=%d" % (endpoint, (t1 - t0) * 1000, (time.monotonic() - t0) * 1000), flush=True)
         return "I got a picture, but my vision model didn't answer."
+    t2 = time.monotonic()
+    LAST["model"] = {"ok": True, "at": time.time(), "inference_ms": int((t2 - t1) * 1000)}
+    print("VISION endpoint=%s capture_ms=%d inference_ms=%d total_ms=%d" % (endpoint, (t1 - t0) * 1000, (t2 - t1) * 1000, (t2 - t0) * 1000), flush=True)
     return (data["choices"][0]["message"].get("content") or "").strip() or "I couldn't describe the picture."
 
+
+async def probe(endpoint):
+    """Is this screen's camera giving a fresh frame right now? One frame is fetched and dropped; no model is called."""
+    t0 = time.monotonic()
+    jpeg = await fresh_snapshot(endpoint)
+    LAST[endpoint or ""] = {"ok": jpeg is not None, "at": time.time(), "capture_ms": int((time.monotonic() - t0) * 1000)}
+    return LAST[endpoint or ""]["ok"]
+
+
+async def model_up(http):
+    """Is the local vision model reachable? Asks llama-server's health route, which does no inference."""
+    try:
+        async with http.get(os.environ.get("NINA_VISION_URL", "http://127.0.0.1:8080").rstrip("/") + "/health",
+                            timeout=aiohttp.ClientTimeout(total=3)) as response:
+            ok = response.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        ok = False
+    LAST["model_up"] = {"ok": ok, "at": time.time()}
+    return ok
 
 
 def _is_jpeg(data):
