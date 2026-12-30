@@ -10,6 +10,8 @@ snapshots, or `ssh:user@host` for the Kinect, which is reached through the `snap
 (`kiosk-host/n5105/kinect/`). Use the address the kiosk really has: a stale one makes the screen look like it has no camera. The server's
 `NINA_ENDPOINT_NAMES` and `NINA_ROUTE_SCREENS` also key kiosks by address and need the same update when it changes.
 
+When `endpoint_live` (household.json, private) has an entry for the asking screen, her own camera's live feed opens on that kiosk at once and stays up for a minute, e.g. `{"office": "http://127.0.0.1:8769/detect.mjpeg", "kitchen": "http://127.0.0.1:8768/detect.mjpeg"}`. Use the kiosk's loopback address: both camera services only let their own kiosk's browser see the stream. Without an entry she shows the still picture as before.
+
 Every look logs `VISION endpoint=… capture_ms=… inference_ms=… total_ms=…` (numbers only).
 
 ## Health for the dashboard

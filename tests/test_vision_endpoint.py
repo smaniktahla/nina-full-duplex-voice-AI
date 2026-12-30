@@ -130,3 +130,29 @@ def test_failures_are_reported_by_step_and_timed():
         finally:
             await runner.cleanup()
     asyncio.run(run())
+
+
+def test_live_feed_goes_to_the_asking_kiosk_only():
+    async def run():
+        sent = []
+
+        class Http:
+            def post(self, url, **kw):
+                sent.append(kw["json"])
+                outer = self
+
+                class Ctx:
+                    async def __aenter__(self_):
+                        return type("R", (), {"status": 200})()
+
+                    async def __aexit__(self_, *a):
+                        return False
+                return Ctx()
+
+        live = '{"office": "http://127.0.0.1:8769/detect.mjpeg", "kitchen": "http://127.0.0.1:8768/detect.mjpeg"}'
+        with env(NINA_ENDPOINT_LIVE=live), patch("route_screen.target", return_value="kitchen_browser"):
+            assert await vision.show_live(Http(), "kitchen", "10.0.0.5", None) is True
+            assert sent[0]["browser_id"] == ["kitchen_browser"] and sent[0]["content"]["url"].endswith(":8768/detect.mjpeg")
+            assert await vision.show_live(Http(), "laptop", "10.0.0.6", None) is False     # no feed configured: caller falls back
+            assert len(sent) == 1
+    asyncio.run(run())
