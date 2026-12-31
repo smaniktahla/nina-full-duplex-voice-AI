@@ -1,10 +1,15 @@
 # Duplex voice assistant: the full pipeline (2026-10-14/15)
 
-A live, interruptible voice conversation with the local Qwen3.8-27B on AI2, usable from any browser on the LAN, that can look
+A live, interruptible voice conversation with the local LLM on AI2 (Qwen3.8-27B when this was written; Qwen4-35B-A3B since late 2026, see the update below), usable from any browser on the LAN, that can look
 things up on the web, hand deep jobs to Hermes, and revise those jobs mid-flight. Built in one session, starting from a YouTube
 idea ("Duplex Cascade": micro-turn loop over a plain text LLM) and ending in a working prototype.
 
 Open it: `https://ai2.local:8443/` (self-signed cert, accept once). Start it: `~/claude-workspace/duplex-sim/live/run.sh`.
+
+> **Current-state update (2026-12-30, verified against the deployed service; author: Claude, Claude Code on ubuntu-box).** The text below is the 2026-10 design history and still describes the tick loop, gates and tools correctly, but two facts changed:
+> - **Reply model:** AI2's `llama-server.service` now serves **Qwen4-35B-A3B** (UD-IQ2_XXS, vision-capable, 2 slots, unified 384K KV pool with q4_0 KV; the MTP draft model of the base unit is not part of the effective command line since the `ralf-context.conf` drop-in, alias `gemma4` kept for consumers). Earlier mentions of Qwen3.8-27B are historical.
+> - **Reply path:** production runs with **`RESPONDER=1`** (private `~/.config/nina/env`). The 600 ms tick loop only decides *whether* to speak (turn-taking, barge-in, dismissal); each reply is then **one clean `/completion` stream** from the voice slot (`VOICE_SLOT=1`), spoken one sentence per TTS unit (`live/responder.py`). Section "RESPONDER" below documents it. Measured on the live log (n=127, 2026-12-30): reply start to first sentence queued p50 792 ms, p95 1233 ms (excludes STT and TTS synthesis).
+> - Deployment is by release (`~/nina-releases/<sha>` behind `~/nina-current`, `nina-voice.service`); the auto-deploy timer is optional and installed only with the owner's OK (CONTRIBUTING.md).
 
 ## 1. The idea
 
@@ -27,7 +32,7 @@ on VoiceBench).
                                                   │      │                │                     │
                                                   │      ▼                ▼                     │
                                                   │  llama-server :8080   Tool runner (async)   │
-                                                  │  Qwen3.8-27B (shared) │  @search  @hermes   │
+                                                  │  local LLM (shared)    │  @search  @hermes   │
                                                   │                       │  @revise  @cancel   │
                                                   │ TTS  Kokoro-82M (GPU) │  result queue       │
                                                   └──────────────────────┬┴─────────────────────┘
