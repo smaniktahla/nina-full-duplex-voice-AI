@@ -18,6 +18,33 @@ LAST = {}                       # endpoint -> {"ok", "at", "capture_ms"} of the 
 SNAPSHOT_TIMEOUT_S = 6          # one HTTP fetch of a camera frame; Nina must not make the speaker wait on a dead camera
 
 
+def live_map():
+    """{endpoint name: URL of that kiosk's own live feed, as the kiosk's browser reaches it} (household.json "endpoint_live" or env
+    NINA_ENDPOINT_LIVE, JSON). Usually the camera service on the kiosk itself, e.g. http://127.0.0.1:PORT/detect.mjpeg, which only that kiosk can see."""
+    raw = os.environ.get("NINA_ENDPOINT_LIVE", "")
+    try:
+        data = json.loads(raw) if raw else household.get("endpoint_live")
+    except ValueError:
+        data = {}
+    return {str(k): str(v) for k, v in data.items() if re.fullmatch(r"https?://[^\s]+", str(v))} if isinstance(data, dict) else {}
+
+
+async def show_live(http, endpoint, peer, screen):
+    """Open the asking kiosk's own live camera feed on that kiosk. True if a feed was sent; False means the caller may fall back."""
+    import route_screen
+    url, browser = live_map().get(endpoint or ""), route_screen.target(peer, screen=screen)
+    if not url or not browser or not re.fullmatch(r"[A-Za-z0-9_-]+", browser):
+        return False
+    try:
+        async with http.post(tools.HA_URL + "/api/services/browser_mod/popup", headers=tools._hdr(),
+                             timeout=aiohttp.ClientTimeout(total=4), json={
+                                 "browser_id": [browser], "title": "Nina’s camera", "size": "wide", "timeout": 60000,
+                                 "content": {"type": "iframe", "url": url, "aspect_ratio": "65%"}}) as response:
+            return response.status == 200
+    except (aiohttp.ClientError, asyncio.TimeoutError):
+        return False
+
+
 def camera_map():
     """{endpoint name: source}: "http://host:port/snapshot.jpg" or "ssh:user@host" (the legacy Kinect hop).
     Private, like NINA_ENDPOINT_NAMES: env NINA_ENDPOINT_CAMERAS (JSON) or household.json "endpoint_cameras"."""
@@ -68,19 +95,21 @@ def requested(text):
     ))
 
 
-async def describe(http, endpoint=None, question=None):
+async def describe(http, endpoint=None, question=None, peer=None, screen=None):
     """Look now: one fresh frame from this screen's camera, one local model call. Says plainly which step failed; never guesses.
     Timings (not content) go to the log and to LAST so health can show them."""
     t0 = time.monotonic()
     if camera_map() and source_for(endpoint) is None:
         return "I don't have a camera on this screen."
+    live = asyncio.ensure_future(show_live(http, endpoint, peer, screen)) if live_map().get(endpoint or "") else None   # feed appears while she looks
     jpeg = await fresh_snapshot(endpoint)
     t1 = time.monotonic()
     LAST[endpoint or ""] = {"ok": jpeg is not None, "at": time.time(), "capture_ms": int((t1 - t0) * 1000)}
     if jpeg is None:
         print("VISION endpoint=%s capture=failed capture_ms=%d" % (endpoint, (t1 - t0) * 1000), flush=True)
         return "The camera on this screen didn't answer, so I can't look right now."
-    await show_snapshot(jpeg)
+    if not (live and await live):                               # no live feed for this screen (or it failed): the old still-picture popup
+        await show_snapshot(jpeg)
     image = base64.b64encode(jpeg).decode("ascii")
     ask = ("Look at this image and answer in one or two short, factual sentences, using only what is visible. If it can't be seen, say so. "
            "Question: " + question.strip()[:300]) if question else \
