@@ -6,7 +6,7 @@ run Home Assistant requests through Needle's safety path, hand deep work to Herm
 ```
 browser mic/speaker --WSS--> live/server.py 
    STT (faster-whisper, streaming)   Needle session manager (wake / dismiss / timeouts / tasks)
-   duplex controller (600 ms ticks)  --> llama-server (Qwen3.8-27B, 2 slots)
+   duplex controller (600 ms ticks)  --> llama-server (Qwen4-35B-A3B on AI2, 2 slots; reply = one stream per turn with RESPONDER=1)
    tools: @ha (Needle) @weather @calendar @search @hermes @remember
    TTS (Kokoro on GPU, Piper fallback)
 ```
