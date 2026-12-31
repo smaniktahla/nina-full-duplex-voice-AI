@@ -1,10 +1,20 @@
 """TTS engines: Kokoro-82M on GPU (default, much more natural) with Piper CPU fallback. synth() yields int16 PCM bytes per sentence."""
 import os
+import re
 import time
 
 import numpy as np
 
+import household
+
 KOKORO_VOICES = ["af_heart", "af_bella", "af_nicole", "af_sarah", "bf_emma", "bf_isabella", "am_michael", "am_adam", "bm_george"]
+
+
+def respell(text):
+    """Apply household "pronunciations" ({word: phonemes}) using Kokoro's inline override, so names are said the way their owners say them."""
+    for word, phonemes in (household.get("pronunciations") or {}).items():
+        text = re.sub(r"(?<![\w\[])%s(?![\w\]])" % re.escape(word), lambda m: "[%s](/%s/)" % (m.group(0), phonemes), text, flags=re.I)
+    return text
 
 
 class Tts:
@@ -64,6 +74,7 @@ class Tts:
     def synth(self, text, voice=None):
         if self.kind == "kokoro":
             v = voice if voice in KOKORO_VOICES else self.default_voice
+            text = respell(text)
             # The GPU is shared with llama-server (it can leave only tens of MB free): a CUDA OOM must never mean silence. Retry once after
             # freeing the cache, then fall back to a CPU Kokoro (same voice, slower) for this request.
             for attempt in (0, 1, 2):
