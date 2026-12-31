@@ -39,7 +39,7 @@ async def show_live(http, endpoint, peer, screen):
         async with http.post(tools.HA_URL + "/api/services/browser_mod/popup", headers=tools._hdr(),
                              timeout=aiohttp.ClientTimeout(total=4), json={
                                  "browser_id": [browser], "title": "Nina’s camera", "size": "wide", "timeout": 60000,
-                                 "content": {"type": "iframe", "url": url, "aspect_ratio": "65%"}}) as response:
+                                 "content": {"type": "picture", "image": url}}) as response:
             return response.status == 200
     except (aiohttp.ClientError, asyncio.TimeoutError):
         return False

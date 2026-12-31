@@ -152,7 +152,7 @@ def test_live_feed_goes_to_the_asking_kiosk_only():
         live = '{"office": "http://127.0.0.1:8769/detect.mjpeg", "kitchen": "http://127.0.0.1:8768/detect.mjpeg"}'
         with env(NINA_ENDPOINT_LIVE=live), patch("route_screen.target", return_value="kitchen_browser"):
             assert await vision.show_live(Http(), "kitchen", "10.0.0.5", None) is True
-            assert sent[0]["browser_id"] == ["kitchen_browser"] and sent[0]["content"]["url"].endswith(":8768/detect.mjpeg")
+            assert sent[0]["browser_id"] == ["kitchen_browser"] and sent[0]["content"]["type"] == "picture" and sent[0]["content"]["image"].endswith(":8768/detect.mjpeg")
             assert await vision.show_live(Http(), "laptop", "10.0.0.6", None) is False     # no feed configured: caller falls back
             assert len(sent) == 1
     asyncio.run(run())
