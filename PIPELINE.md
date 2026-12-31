@@ -7,7 +7,7 @@ idea ("Duplex Cascade": micro-turn loop over a plain text LLM) and ending in a w
 Open it: `https://ai2.local:8443/` (self-signed cert, accept once). Start it: `~/claude-workspace/duplex-sim/live/run.sh`.
 
 > **Current-state update (2026-12-30, verified against the deployed service; author: Claude, Claude Code on ubuntu-box).** The text below is the 2026-10 design history and still describes the tick loop, gates and tools correctly, but two facts changed:
-> - **Reply model:** AI2's `llama-server.service` now serves **Qwen4-35B-A3B** (UD-IQ2_XXS with MTP, vision-capable, 2 slots, unified 384K KV pool, alias `gemma4` kept for consumers). Earlier mentions of Qwen3.8-27B are historical.
+> - **Reply model:** AI2's `llama-server.service` now serves **Qwen4-35B-A3B** (UD-IQ2_XXS, vision-capable, 2 slots, unified 384K KV pool with q4_0 KV; the MTP draft model of the base unit is not part of the effective command line since the `ralf-context.conf` drop-in, alias `gemma4` kept for consumers). Earlier mentions of Qwen3.8-27B are historical.
 > - **Reply path:** production runs with **`RESPONDER=1`** (private `~/.config/nina/env`). The 600 ms tick loop only decides *whether* to speak (turn-taking, barge-in, dismissal); each reply is then **one clean `/completion` stream** from the voice slot (`VOICE_SLOT=1`), spoken one sentence per TTS unit (`live/responder.py`). Section "RESPONDER" below documents it. Measured on the live log (n=127, 2026-12-30): reply start to first sentence queued p50 792 ms, p95 1233 ms (excludes STT and TTS synthesis).
 > - Deployment is by release (`~/nina-releases/<sha>` behind `~/nina-current`, `nina-voice.service`); the auto-deploy timer is optional and installed only with the owner's OK (CONTRIBUTING.md).
 
