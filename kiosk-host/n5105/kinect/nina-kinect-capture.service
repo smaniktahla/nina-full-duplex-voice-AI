@@ -1,0 +1,14 @@
+[Unit]
+Description=Nina Kinect RGB capture
+After=network.target
+
+[Service]
+User=salil
+SupplementaryGroups=kinect
+ExecStart=/usr/bin/python3 /home/salil/nina-kinect/stream_http.py
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

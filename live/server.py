@@ -50,6 +50,7 @@ import memory  # noqa: E402
 import questions  # noqa: E402
 import sightings  # noqa: E402
 import camera_screen  # noqa: E402
+import status as status_mod  # noqa: E402
 import frigate_vision  # noqa: E402
 import activity  # noqa: E402
 import route_screen  # noqa: E402
@@ -663,7 +664,7 @@ class Session:
                              self.route_display(g) if k == "display" else
                              self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
-                             vision.describe(self.http, proactive.endpoint_name(self.display_screen, self.display_peer)) if k == "vision" else
+                             vision.describe(self.http, proactive.endpoint_name(self.display_screen, self.display_peer), g if vision.is_question(g) else None) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
                              camera_screen.answer(self.http, self.display_peer, g, self.display_screen) if k == "frigate" else
                              self.schedule_turn(g) if k == "schedule" else
@@ -1542,10 +1543,14 @@ class Session:
             self.interrupt("disconnect")
 
 
+DISCONNECTS = status_mod.Disconnects()
+
+
 async def ws_handler(request):
     ws = web.WebSocketResponse(max_msg_size=1 << 20, heartbeat=20)
     await ws.prepare(request)
     log("client connected", request.remote, request.headers.get("User-Agent", "")[:80])
+    connected_at = time.monotonic()
     session = Session(ws, request.app["shared"], request.app["http"])
     session.display_peer = request.remote
     user = auth.current_user(request)
@@ -1561,7 +1566,8 @@ async def ws_handler(request):
         tools_mod._timer_listeners.discard(session.send)
         activity.unregister(session)
         proactive.DISPATCHER.unregister(endpoint_id, session)
-    log("client disconnected", request.remote)
+    DISCONNECTS.record(endpoint_id, time.monotonic() - connected_at)
+    log("client disconnected", request.remote, "after %.0fs" % (time.monotonic() - connected_at))
     return ws
 
 
@@ -1596,6 +1602,25 @@ async def api_proactive_endpoints(request):
     if not _may_dispatch(request):
         return web.json_response({"error": "service or admin only"}, status=403)
     return web.json_response({"enabled": proactive.enabled(), "endpoints": sorted(proactive.DISPATCHER.endpoints)})
+
+
+_status_cache = {"at": 0.0, "body": None}
+
+
+async def api_status(request):
+    """Health summary for the dashboard (service/admin/proactive token). Probes are cached 30 s, so polling stays cheap."""
+    if not _may_dispatch(request):
+        return web.json_response({"error": "service or admin only"}, status=403)
+    if time.monotonic() - _status_cache["at"] > 30 or not _status_cache["body"]:
+        http = request.app["http"]
+        names = sorted(set(vision.camera_map()))
+        oks = await asyncio.gather(*[vision.probe(n) for n in names], return_exceptions=True)
+        cams = {n: (ok if isinstance(ok, bool) else False) for n, ok in zip(names, oks)}
+        model = await vision.model_up(http) if vision.configured() else None
+        expected = {v for v in json.loads(os.environ.get("NINA_ENDPOINT_NAMES", "{}") or "{}").values()}
+        _status_cache.update(at=time.monotonic(), body=status_mod.build(expected, set(proactive.DISPATCHER.endpoints), cams, model,
+                                                                     DISCONNECTS, vision.LAST))
+    return web.json_response(_status_cache["body"])
 
 
 async def api_config(request):
@@ -1649,6 +1674,7 @@ def main():
     app.router.add_post("/api/proactive/announce", api_proactive_announce)
     app.router.add_post("/api/proactive/ask", api_proactive_ask)
     app.router.add_get("/api/proactive/endpoints", api_proactive_endpoints)
+    app.router.add_get("/api/status", api_status)
     app.router.add_get("/api/voice_sample", api_voice_sample)
     auth.LOG = log                                                  # login/logout/password events go to the server log (no secrets)
     auth.add_routes(app)

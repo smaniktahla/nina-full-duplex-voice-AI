@@ -109,3 +109,24 @@ def test_describe_uses_the_vision_model_and_survives_it_being_down():
         finally:
             await office.cleanup()
     asyncio.run(run())
+
+
+def test_specific_questions_are_looks_and_reach_the_model():
+    with env(NINA_CAMERA_SSH="someone@kitchen-host"):
+        assert vision.requested("Do you see a package on the counter?") and vision.is_question("Do you see a package on the counter?")
+        assert vision.requested("what about now") and vision.requested("Hey, look again")
+        assert not vision.requested("is there a meeting tomorrow")           # no visual cue: not a look
+        assert not vision.is_question("what do you see")
+
+
+def test_failures_are_reported_by_step_and_timed():
+    async def run():
+        runner, url, _ = await serve(status=503)
+        try:
+            with env(NINA_ENDPOINT_CAMERAS='{"office": "%s"}' % url):
+                out = await vision.describe(None, "office")
+                assert "didn't answer" in out                              # capture failed: says so, invents nothing
+                assert vision.LAST["office"]["ok"] is False
+        finally:
+            await runner.cleanup()
+    asyncio.run(run())
