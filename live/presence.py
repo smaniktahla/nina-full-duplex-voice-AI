@@ -360,6 +360,10 @@ def hold(belief, fact, t, household_fact=False):
                 c["statement"] == fact[:300] and c["subject_id"] == subject and c["details"].get("promoted")
                 for c in belief._safe(lambda: belief.records.claims(limit=-1)) or []):
             return text                                                      # already remembered
+        if not (household_fact or established) and any(                      # already held in this conversation: don't record it twice
+                c["statement"] == fact[:300] and c["subject_id"] == subject
+                for c in belief._safe(lambda: belief.records.claims(belief.interaction)) or []):
+            return None
         cid = belief._safe(belief.records.claim, belief.interaction, belief.screen, fact[:300], subject,
                            {"household": household_fact, "promoted": household_fact or established})
         if cid:

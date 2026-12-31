@@ -296,6 +296,7 @@ class Session:
                             + (("\nHOUSEHOLD FACTS (long-term memory, use them; don't recite them unprompted):\n- " + "\n- ".join(facts)) if facts else ""))
         self.user_buf, self.last_word_ms, self.note_once, self.answer_open = "", 0.0, "", False
         self.held_n = 0                                                  # replies held back while the user was mid-utterance and not yet re-asked (see the tick)
+        self.held_asked_at = None                                        # when we last said a fact was being held until we know who they are
 
     async def send(self, **m):
         try:
@@ -1106,6 +1107,8 @@ class Session:
             self.sess.add_turn("assistant", out)
             self.notes.capture("assistant", out)
         user_said = (self.user_buf + " " + text).strip() if text and text not in self.user_buf else self.user_buf
+        if tool and kind != "speech":
+            self.user_buf = ""                                              # a silent tool call still used up the request, or every tick re-sends it
         if kind == "speech" and out:
             if tool or not is_filler(out):                                # a filler ('Sure.') that started a tool must still consume the request, or every tick re-sends it
                 self.user_buf = ""
@@ -1340,6 +1343,9 @@ class Session:
         """Tell them a personal fact was not saved to their memory yet, and ask who they are."""
         if gen != self.gen:
             return
+        if self.held_asked_at is not None and self.now() - self.held_asked_at < 60_000:
+            return                                                       # once is enough: repeating it talks over the person's answer
+        self.held_asked_at = self.now()
         text = "I'll hold on to that until I'm sure who you are." + (" Are you %s?" % name if name else "")
         self.speak(text, final=True)
         self.set_state("SPEAKING")

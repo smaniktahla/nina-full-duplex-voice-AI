@@ -191,6 +191,52 @@ def test_uncertain_memories_stay_with_the_interaction(tmp_path):
     assert r.forget("motorcycle") == 1 and not r.claims(person=r.resolve("Alex")[0], limit=1)[0]["statement"].count("motorcycle")
 
 
+def test_a_fact_held_twice_is_recorded_once(tmp_path):
+    r = records(tmp_path)
+    b = presence.Belief(records=r)
+    b.observe("voice", "Alex", 0)
+    assert presence.hold(b, "I like tea", 0) is None and presence.hold(b, "I like tea", 1) is None
+    assert len(r.claims(b.interaction)) == 1
+    b.observe("face", "Alex", 2)
+    assert presence.release(b, 2) == ["I like tea (said by Alex)"]
+
+
+def test_a_silent_tool_call_uses_up_the_request_and_the_hold_is_said_once():
+    assert re.search(r'if tool and kind != "speech":\n\s+self\.user_buf = ""', SERVER)
+    body = re.search(r"\n    (def say_held\(.*?)\n    def keep_released", SERVER, re.S).group(1)
+    scope = {"asyncio": asyncio}
+    exec("\n".join(line[4:] if line.startswith("    ") else line for line in body.splitlines()), scope)
+
+    class S:
+        gen, held_asked_at, t, said = 1, None, 100_000, 0
+
+        def now(self):
+            return self.t
+
+        def speak(self, text, final=False):
+            self.said += 1
+
+        def set_state(self, state):
+            pass
+
+        def convo_add(self, *a):
+            pass
+
+        async def send(self, **m):
+            pass
+
+    async def run():
+        s = S()
+        for _ in range(7):
+            scope["say_held"](s, "Alex", 1)
+            s.t += 600
+        assert s.said == 1
+        s.t += 60_000
+        scope["say_held"](s, "Alex", 1)
+        assert s.said == 2
+    asyncio.run(run())
+
+
 def test_a_claim_heard_from_someone_else_is_not_moved(tmp_path):
     b = presence.Belief(records=records(tmp_path))
     b.observe("voice", "Sam", 0)
