@@ -717,6 +717,8 @@ class Session:
         return await tools_mod.schedule_request(self.http, text, who)
 
     def start_tool(self, kind, task, *, trip=None):
+        if kind in ("hermes", "search") and any(x["kind"] == kind and x["goal"] == task and not x["done"] for x in self.jobs):
+            return                                                          # the model sometimes repeats a tag on the next tick: one run is enough
         st = self.sess.add_task(kind, task)
         j = {"id": st.id, "kind": kind, "goal": task, "refine": [], "rev": 0, "t0": self.now(), "done": False,
              "told": False, "res": "", "cancelled": False, "trip": trip}
@@ -1370,7 +1372,7 @@ class Session:
         faces = None if faces is None else [f[0] if f and f[1] == "face" else None for f in faces]   # say only confirmed matches
         spk = getattr(self, "spk", None)
         voice = spk.get("name", "") if spk and self.now() / 1000 - spk["t"] < 30 else ""
-        reply = questions.who_answer(faces, voice, about_self=bool(re.search(r"\b(i|am i)\b", asked.lower())))
+        reply = questions.who_answer(faces, voice, about_self=bool(re.search(r"\b(i|am i|me)\b", asked.lower().replace("tell me", ""))))
         log("WHO %s: %s faces" % (endpoint, "no result" if faces is None else len(faces)))          # no names in logs
         self.direct_reply = True
         self.sess.add_turn("user", said)

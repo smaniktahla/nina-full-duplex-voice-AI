@@ -6,9 +6,10 @@ import re
 
 _LEAD = r"(?:(?:hey|ok|okay|so|and|um|uh) )*(?:nina )?(?:so )?"
 _ASKING = r"(?:who|what|where|when|why|how|which|is|are|am|was|can|could|do|does|did|will|would|should|have|has)\b"
-_WHO = (r"(?:(?:do you know|can you tell(?: me)?|can you see|tell me) )?"
+_WHO = (r"(?:(?:do you know|can you tell(?: me)?|can you see|tell me|(?:do|can) you recogni[sz]e) )?"
         r"(?:who (?:is (?:it|this|that|there|here)|it is|this is|that is|am i|i am|do you see|can you see|is in front of you)|"
-        r"whos (?:it|this|that|there|here))(?: right now)?")
+        r"whos (?:it|this|that|there|here))(?: right now)?|"
+        r"(?:do|can) you recogni[sz]e (?:me|him|her|them|(?:this|that) (?:person|man|woman)(?: is)?)")
 
 
 def _words(text):
