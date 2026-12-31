@@ -18,9 +18,11 @@ def test_direct_questions():
 
 
 def test_who_questions():
-    for text in ("Who is it?", "who am I?", "Do you know who it is?", "Who do you see right now?", "Hey Nina, who's this?"):
+    for text in ("Who is it?", "who am I?", "Do you know who it is?", "Who do you see right now?", "Hey Nina, who's this?",
+                 "Do you recognize who that is?", "Can you recognise me?", "Do you recognize this man?"):
         assert questions.who_asked(text), text
-    for text in ("Who is at the front door?", "Who won the game?", "Who is this song by?", "I wonder who it is going to be"):
+    for text in ("Who is at the front door?", "Who won the game?", "Who is this song by?", "I wonder who it is going to be",
+                 "Do you recognize that song?"):
         assert not questions.who_asked(text), text
 
 
