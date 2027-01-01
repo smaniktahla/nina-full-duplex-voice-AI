@@ -27,3 +27,7 @@ management by exception, show a Home Assistant tile only when `ok` is false and 
 A kiosk whose voice client reconnects about once a minute is usually a network problem, not Nina: check the kiosk's own journal for
 "conflict detected for IP address" (two devices claiming one address) and for carrier loss. Give the kiosk a DHCP reservation or a
 static address outside the pool.
+
+## When Nina uses the camera
+
+The model decides by meaning: each finished sentence gets one short call (`live/camera_router.py`) that answers look, who or none. There is no list of wordings. After changing that prompt or the model, run `python scripts/eval_camera_router.py`.
