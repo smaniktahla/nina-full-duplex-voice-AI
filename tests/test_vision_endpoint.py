@@ -62,13 +62,6 @@ def test_without_a_map_everyone_keeps_the_single_camera():
         assert vision.source_for("office") is None and not vision.configured()
 
 
-def test_requested_needs_some_camera_and_the_exact_phrase():
-    with env():
-        assert not vision.requested("what do you see")
-    with env(NINA_ENDPOINT_CAMERAS='{"office": "http://127.0.0.1:1/snapshot.jpg"}'):
-        assert vision.requested("What do you see right now?")
-        assert not vision.requested("what do you see in the office")        # named places go to the Frigate path
-
 
 def test_screen_without_a_camera_says_so_and_fetches_nothing():
     async def run():
@@ -110,13 +103,6 @@ def test_describe_uses_the_vision_model_and_survives_it_being_down():
             await office.cleanup()
     asyncio.run(run())
 
-
-def test_specific_questions_are_looks_and_reach_the_model():
-    with env(NINA_CAMERA_SSH="someone@kitchen-host"):
-        assert vision.requested("Do you see a package on the counter?") and vision.is_question("Do you see a package on the counter?")
-        assert vision.requested("what about now") and vision.requested("Hey, look again")
-        assert not vision.requested("is there a meeting tomorrow")           # no visual cue: not a look
-        assert not vision.is_question("what do you see")
 
 
 def test_failures_are_reported_by_step_and_timed():

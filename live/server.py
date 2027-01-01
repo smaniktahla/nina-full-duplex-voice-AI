@@ -54,6 +54,7 @@ import status as status_mod  # noqa: E402
 import frigate_vision  # noqa: E402
 import activity  # noqa: E402
 import route_screen  # noqa: E402
+import camera_router  # noqa: E402
 import auth  # noqa: E402
 import proactive  # noqa: E402
 import notes_tool                                              # noqa: E402
@@ -271,13 +272,27 @@ class Session:
             return "camera_live", text
         if intent := sightings.intent(text):
             return "sighting", intent
-        if vision.requested(text):
-            return "vision", text
         if frigate_vision.intent(text):
             return "frigate", text
-        if questions.who_asked(text):
-            return "who", text
         return None
+
+    def route_camera(self, text):
+        """Ask the model, while the sentence is still fresh, whether answering it needs this screen's camera."""
+        self.camera_route = None
+        if self.camera_request or self.sess.state != ACTIVE or len(text.split()) < 2 or self.notes.dictating():
+            return
+        here = proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None))
+        if vision.configured() or identity.enabled(here):
+            self.camera_route = (text, asyncio.ensure_future(camera_router.classify(self.http, CFG["llama"], text)))
+
+    async def take_camera_route(self):
+        if not self.camera_route:
+            return
+        (text, task), gen, self.camera_route = self.camera_route, self.gen, None
+        kind = await task
+        if kind and gen == self.gen and (kind == "who" or vision.configured()):  # not interrupted while asking
+            log("CAMERA ROUTE: %s" % kind)
+            self.camera_request = ("vision" if kind == "look" else "who", text)
 
     def reset_conv(self):
         self.belief = presence.Belief(known_names(), world_records(), presence_continuity())   # a new conversation
@@ -289,6 +304,7 @@ class Session:
         self.dashboard_task = None
         self.direct_reply = False
         self.camera_request = None
+        self.camera_route = None           # the model's pending "does this need the camera?" answer for the latest sentence
         self.pol = PromptPolicy("append_state", CFG["sentinel"], CFG["tick_ms"])
         facts = memory.facts_for(world_records())                        # nobody is identified yet: household facts only
         self.told = None                                                   # (person, conversation) last given personal facts
@@ -426,6 +442,7 @@ class Session:
             if len(text.split()) >= 2:
                 self.sess.on_user_utterance(text)
             self.question_due = self.sess.state == ACTIVE and questions.direct_question(text)
+            self.route_camera(text)
             self.barge_fired = False
             if self.duck:
                 self.duck = False
@@ -665,7 +682,7 @@ class Session:
                              self.route_display(g) if k == "display" else
                              self.route_eta(g, j.get("trip")) if k in ("nav", "calendar_eta") else
                              camera_screen.show(self.http, self.display_peer, self.display_screen) if k == "camera_live" else
-                             vision.describe(self.http, proactive.endpoint_name(self.display_screen, self.display_peer), g if vision.is_question(g) else None, self.display_peer, self.display_screen) if k == "vision" else
+                             vision.describe(self.http, proactive.endpoint_name(self.display_screen, self.display_peer), g, self.display_peer, self.display_screen) if k == "vision" else
                              sightings.answer_with_popup(g) if k == "sighting" else
                              camera_screen.answer(self.http, self.display_peer, g, self.display_screen) if k == "frigate" else
                              self.schedule_turn(g) if k == "schedule" else
@@ -919,6 +936,7 @@ class Session:
         if self.answer_open and text and not is_backchannel(text):
             self.answer_open = False
             self.cont_n = 0
+        await self.take_camera_route()
         camera_request = self.camera_request or self.camera_intent(self.user_buf)
         here = proactive.endpoint_name(getattr(self, "display_screen", None), getattr(self, "display_peer", None))
         if camera_request and (camera_request[0] != "who" or identity.enabled(here)):      # no camera to answer "who": let the model reply
@@ -1530,6 +1548,7 @@ class Session:
                         self.belief.screen = self.screen_name()
                         self.belief.heard(m["text"], self.now() / 1000)
                         self.camera_request = self.camera_intent(m["text"])
+                        self.route_camera(m["text"])
                         self.stt.pending += m["text"].split()
                         self.notes_utterance(m["text"])
                         await self.send(t="stt", kind="final", text=m["text"])

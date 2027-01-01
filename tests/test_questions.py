@@ -17,14 +17,6 @@ def test_direct_questions():
         assert not questions.direct_question(text), text
 
 
-def test_who_questions():
-    for text in ("Who is it?", "who am I?", "Do you know who it is?", "Who do you see right now?", "Hey Nina, who's this?",
-                 "Do you recognize who that is?", "Can you recognise me?", "Do you recognize this man?"):
-        assert questions.who_asked(text), text
-    for text in ("Who is at the front door?", "Who won the game?", "Who is this song by?", "I wonder who it is going to be",
-                 "Do you recognize that song?"):
-        assert not questions.who_asked(text), text
-
 
 def test_who_answers_say_only_what_matched():
     a = questions.who_answer
@@ -34,12 +26,6 @@ def test_who_answers_say_only_what_matched():
     assert a(["alex", None]) == "I can see 2 people. I recognise Alex."
     assert a(None).startswith("I couldn't check")
 
-
-def test_bare_hey_still_asks_the_camera(monkeypatch):
-    monkeypatch.setattr(vision, "configured", lambda: True)
-    for text in ("Hey, what do you see?", "Okay Nina, what do you see?", "what do you see"):
-        assert vision.requested(text), text
-    assert not vision.requested("tell me what you see in this document")
 
 
 def test_server_forces_a_reply_to_a_question_only_once():

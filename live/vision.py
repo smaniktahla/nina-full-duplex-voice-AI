@@ -75,26 +75,6 @@ def configured():
     return bool(os.environ.get("NINA_CAMERA_SSH")) or bool(camera_map())
 
 
-ASKS = re.compile(r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:do|can|could) you see|is there|are there|look at) (?:a|an|any|the|my|anyone|anybody|anything|someone|somebody|what|who|if)\b.*")
-
-
-def is_question(text):
-    """A specific thing to look for ("do you see a package on the counter"), as opposed to "what do you see"."""
-    words = " ".join(re.findall(r"[a-z]+", text.lower()))
-    return bool(ASKS.fullmatch(words)) and len(words.split()) <= 25
-
-
-def requested(text):
-    words = " ".join(re.findall(r"[a-z]+", text.lower()))
-    if configured() and is_question(text) and re.search(r"\b(see|look|visible|camera|in front|on the (?:counter|table|floor|desk))\b", words):
-        return True
-    return configured() and bool(re.fullmatch(
-        r"(?:(?:hey|ok|okay|so) )*(?:nina )?(?:so )?(?:(?:what do you see|what can you see|what is in front of you|what s in front of you|"
-        r"(?:describe|tell me) what you see|(?:take a )?look (?:around|again|now)|(?:and )?what about now)(?: right now)?)",
-        words,
-    ))
-
-
 async def describe(http, endpoint=None, question=None, peer=None, screen=None):
     """Look now: one fresh frame from this screen's camera, one local model call. Says plainly which step failed; never guesses.
     Timings (not content) go to the log and to LAST so health can show them."""
